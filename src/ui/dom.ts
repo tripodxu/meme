@@ -28,6 +28,8 @@ export interface ElementAttributes {
   readonly ariaPressed?: string;
   readonly ariaCurrent?: string;
   readonly ariaExpanded?: string;
+  readonly ariaHaspopup?: string;
+  readonly ariaDisabled?: string;
   readonly ariaInvalid?: string;
   readonly tabIndex?: number;
   readonly style?: string;
@@ -64,6 +66,12 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   if (attributes.ariaExpanded !== undefined) {
     element.setAttribute('aria-expanded', attributes.ariaExpanded);
   }
+  if (attributes.ariaHaspopup !== undefined) {
+    element.setAttribute('aria-haspopup', attributes.ariaHaspopup);
+  }
+  if (attributes.ariaDisabled !== undefined) {
+    element.setAttribute('aria-disabled', attributes.ariaDisabled);
+  }
   if (attributes.ariaInvalid !== undefined) {
     element.setAttribute('aria-invalid', attributes.ariaInvalid);
   }
@@ -91,8 +99,14 @@ export function h<K extends keyof HTMLElementTagNameMap>(
     if (attributes.onInput !== undefined) input.addEventListener('input', attributes.onInput);
     if (attributes.onChange !== undefined) input.addEventListener('change', attributes.onChange);
   }
-  if (tag === 'button' && attributes.disabled !== undefined) {
-    (element as HTMLButtonElement).disabled = attributes.disabled;
+  if (tag === 'button') {
+    const button = element as HTMLButtonElement;
+    if (attributes.type !== undefined) {
+      button.type = attributes.type as HTMLButtonElement['type'];
+    }
+    if (attributes.disabled !== undefined) {
+      button.disabled = attributes.disabled;
+    }
   }
   if (tag === 'option') {
     const option = element as unknown as HTMLOptionElement;
@@ -224,6 +238,7 @@ export function table(
 
 export const CLASS_SYMBOLS = ['○', '△', '□', '◇', '☆'] as const;
 export const CLASS_NAMES = ['底层', '劳工层', '中坚层', '精英层', '顶层'] as const;
+export const CLASS_ROCK_NAMES = ['页岩', '粉砂岩', '灰岩', '片岩', '金矿脉'] as const;
 
 export function classSymbol(classIndex: number): string {
   return CLASS_SYMBOLS[classIndex] ?? '•';
@@ -232,4 +247,9 @@ export function classSymbol(classIndex: number): string {
 export function classTitle(classIndex: number): string {
   const name = CLASS_NAMES[classIndex];
   return name === undefined ? `Class ${classIndex}` : `C${classIndex} ${name}`;
+}
+
+export function classStratumLabel(classIndex: number): string {
+  const rock = CLASS_ROCK_NAMES[classIndex];
+  return rock === undefined ? `C${classIndex}` : `C${classIndex} ${rock}`;
 }

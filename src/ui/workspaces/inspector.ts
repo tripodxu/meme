@@ -17,33 +17,42 @@ import { renderEgoNetwork } from '../charts/core.js';
 import {
   renderAccumulationAnatomy,
   renderAscentWaterfall,
+  renderDrillCoreStrip,
   renderLifeTrajectoryStrip,
 } from '../charts/mechanism-mini.js';
-import { badge, card, classSymbol, classTitle, h, table } from '../dom.js';
+import { icon } from '../components/icon.js';
+import { badge, card, classStratumLabel, classTitle, h, table } from '../dom.js';
+import { classGlyph, directionGlyph } from '../strata/glyph.js';
 import type { StratifyApp } from '../app.js';
 
 export type AgentSortMode = 'id' | 'value_desc' | 'need_asc' | 'ties_desc';
+type RosterQuickFilter = 'all' | 'at_risk' | 'upper' | 'hub';
 
-/** 单页最大直接挂载行数：小人口全量展示，千人规模分页切片防 DOM 膨胀卡顿（06 §6）。 */
+/** 单页最大直接挂载行数：小人口全量展示，千人规模分页切片防 DOM 膨胀（06 §6）。 */
 const PAGE_SIZE = 200;
 
 /**
  * 持久化个体检查器视图（Zero-Focus-Loss Inspector）：
- * 搜索框、状态/阶级/排序下拉框与列表滚动容器常驻 DOM，运行推进时仅局部更新列表项与右侧档案！
+ * 搜索框、状态/阶级/排序下拉框与花名册容器常驻 DOM，运行推进时仅局部增量更新。
  */
 export class InspectorView {
   readonly root: HTMLElement;
   private readonly emptyNotice: HTMLElement;
   private readonly mainGrid: HTMLElement;
   private readonly searchInput: HTMLInputElement;
+  private readonly clearSearchBtn: HTMLButtonElement;
+  private readonly quickPillButtons = new Map<RosterQuickFilter, HTMLButtonElement>();
   private readonly aliveSelect: HTMLSelectElement;
   private readonly classSelect: HTMLSelectElement;
   private readonly sortSelect: HTMLSelectElement;
+  private readonly countLabel: HTMLElement;
   private readonly pageBar: HTMLElement;
   private readonly listContainer: HTMLElement;
   private readonly detailContainer: HTMLElement;
+  private quickFilter: RosterQuickFilter = 'all';
   private pageIndex = 0;
   private lastClassCount = -1;
+  private lastRenderedIds: string[] = [];
 
   constructor(private readonly app: StratifyApp) {
     this.emptyNotice = h('div', { class: 'span-12' }, [
@@ -54,7 +63,7 @@ export class InspectorView {
         }),
         h('div', { class: 'actions-row', style: 'margin-top:10px' }, [
           h('button', {
-            class: 'btn btn-primary',
+            class: 'btn btn-primary btn-sm',
             type: 'button',
             text: '用当前草稿配置立即启动',
             onClick: () => this.app.start(),
@@ -66,14 +75,65 @@ export class InspectorView {
     this.searchInput = h('input', {
       id: 'agent-search',
       type: 'text',
-      placeholder: '搜索 a-0001…',
+      placeholder: '检索 a-0001…',
       value: this.app.agentQuery,
       onInput: (event) => {
         this.app.agentQuery = (event.target as HTMLInputElement).value;
+        this.clearSearchBtn.hidden = this.app.agentQuery.trim() === '';
         this.pageIndex = 0;
         this.refreshRosterOnly();
       },
     }) as HTMLInputElement;
+
+    this.clearSearchBtn = h(
+      'button',
+      {
+        class: 'search-clear-btn',
+        type: 'button',
+        ariaLabel: '清空编号检索',
+        title: '清空检索',
+        hidden: this.app.agentQuery.trim() === '',
+        onClick: () => {
+          this.app.agentQuery = '';
+          this.searchInput.value = '';
+          this.clearSearchBtn.hidden = true;
+          this.pageIndex = 0;
+          this.refreshRosterOnly();
+          this.searchInput.focus();
+        },
+      },
+      [icon('x', 12)],
+    ) as HTMLButtonElement;
+
+    const quickFilters: readonly { id: RosterQuickFilter; label: string; title: string }[] = [
+      { id: 'all', label: '全部', title: '显示全部符合上方条件的个体' },
+      { id: 'at_risk', label: '濒危 <100%', title: '存活且当前财富低于需求线（needRatio < 1）' },
+      { id: 'upper', label: '中高阶 C2+', title: '当前处于 C2/C3/C4 地层的个体' },
+      { id: 'hub', label: '高社交 ≥4边', title: '拥有不少于 4 条无向连边的关系枢纽个体' },
+    ];
+    const quickBar = h(
+      'div',
+      { class: 'roster-quick-pills', role: 'group', ariaLabel: '快捷筛查' },
+      quickFilters.map((qf) => {
+        const btn = h('button', {
+          class: 'quick-pill',
+          type: 'button',
+          title: qf.title,
+          ariaPressed: String(this.quickFilter === qf.id),
+          text: qf.label,
+          onClick: () => {
+            this.quickFilter = qf.id;
+            for (const [key, b] of this.quickPillButtons) {
+              b.setAttribute('aria-pressed', String(key === this.quickFilter));
+            }
+            this.pageIndex = 0;
+            this.refreshRosterOnly();
+          },
+        }) as HTMLButtonElement;
+        this.quickPillButtons.set(qf.id, btn);
+        return btn;
+      }),
+    );
 
     this.aliveSelect = h('select', {
       id: 'agent-filter',
@@ -86,8 +146,8 @@ export class InspectorView {
     }) as HTMLSelectElement;
     for (const [value, label] of [
       ['all', '全部状态'],
-      ['alive', '● 仅存活'],
-      ['dead', '○ 仅已故'],
+      ['alive', '仅存活'],
+      ['dead', '仅已故'],
     ] as const) {
       this.aliveSelect.append(
         h('option', { value, text: label, selected: this.app.agentFilter === value }),
@@ -113,49 +173,84 @@ export class InspectorView {
     }) as HTMLSelectElement;
     for (const [value, label] of [
       ['id', '按编号升序'],
-      ['value_desc', '按财富 Value ↓'],
-      ['need_asc', '按需求比 ↑ (濒危优先)'],
-      ['ties_desc', '按社交连边 ↓'],
+      ['value_desc', '按财富 Value 降序'],
+      ['need_asc', '按需求覆盖 升序（濒危优先）'],
+      ['ties_desc', '按社交度数 降序'],
     ] as const) {
       this.sortSelect.append(
         h('option', { value, text: label, selected: this.app.agentSort === value }),
       );
     }
 
+    this.countLabel = h('span', { class: 'mono muted', style: 'font-size:11px', text: '0 人' });
     this.pageBar = h('div', { class: 'roster-page-bar actions-row', hidden: true });
     this.listContainer = h('ul', {
       class: 'agent-list',
       role: 'listbox',
-      ariaLabel: '个体名册',
+      tabIndex: 0,
+      ariaLabel: '个体名册（可用上下方向键连续切换）',
     });
-    this.detailContainer = h('div', { class: 'detail-grid' });
+    this.listContainer.addEventListener('keydown', (event: KeyboardEvent) => {
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      if (this.lastRenderedIds.length === 0) return;
+      event.preventDefault();
+      const curIdx = this.lastRenderedIds.indexOf(this.app.selectedAgentId ?? '');
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      const len = this.lastRenderedIds.length;
+      const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + len) % len;
+      const nextId = this.lastRenderedIds[nextIdx];
+      if (nextId !== undefined && nextId !== this.app.selectedAgentId) {
+        this.app.selectedAgentId = nextId;
+        this.refreshRosterOnly();
+        this.renderDetail();
+        const activeBtn = this.listContainer.querySelector<HTMLButtonElement>(
+          '.roster-row[aria-current="true"]',
+        );
+        activeBtn?.focus();
+        if (activeBtn !== null && typeof activeBtn.scrollIntoView === 'function') {
+          activeBtn.scrollIntoView({ block: 'nearest' });
+        }
+      }
+    });
+    this.detailContainer = h('div', { class: 'inspector-dossier' });
 
-    this.mainGrid = h('div', { class: 'span-12 workspace' }, [
-      h('div', { class: 'span-3' }, [
-        card('个体花名册', [
+    const rosterPanel = h('aside', { class: 'inspector-roster-panel' }, [
+      h('header', { class: 'roster-head' }, [
+        h('h2', { class: 'ws-title-sm', text: '个体花名册' }),
+        this.countLabel,
+      ]),
+      h('div', { class: 'roster-controls' }, [
+        h('div', { class: 'field' }, [
+          h('label', { class: 'field-label', for: 'agent-search', text: '编号检索' }),
+          h('div', { class: 'search-input-wrap' }, [this.searchInput, this.clearSearchBtn]),
+        ]),
+        quickBar,
+        h('div', { class: 'roster-filter-row' }, [
           h('div', { class: 'field' }, [
-            h('label', { class: 'field-label', for: 'agent-search', text: '编号检索' }),
-            this.searchInput,
+            h('label', { class: 'field-label', for: 'agent-filter', text: '状态' }),
+            this.aliveSelect,
           ]),
-          h('div', { class: 'form-grid', style: 'grid-template-columns:1fr 1fr;margin-top:8px' }, [
-            h('div', { class: 'field' }, [
-              h('label', { class: 'field-label', for: 'agent-filter', text: '生存状态' }),
-              this.aliveSelect,
-            ]),
-            h('div', { class: 'field' }, [
-              h('label', { class: 'field-label', for: 'agent-class', text: '所属阶级' }),
-              this.classSelect,
-            ]),
+          h('div', { class: 'field' }, [
+            h('label', { class: 'field-label', for: 'agent-class', text: '地层' }),
+            this.classSelect,
           ]),
-          h('div', { class: 'field', style: 'margin-top:8px' }, [
-            h('label', { class: 'field-label', for: 'agent-sort', text: '排序维度' }),
-            this.sortSelect,
-          ]),
-          this.pageBar,
-          h('div', { class: 'roster-scroll-box', style: 'margin-top:8px' }, [this.listContainer]),
+        ]),
+        h('div', { class: 'field' }, [
+          h('label', { class: 'field-label', for: 'agent-sort', text: '排序' }),
+          this.sortSelect,
         ]),
       ]),
-      h('div', { class: 'span-9' }, [this.detailContainer]),
+      this.pageBar,
+      h('div', { class: 'roster-col-head mono' }, [
+        h('span', { text: '地层 · ID' }),
+        h('span', { text: '财富 / 覆盖' }),
+      ]),
+      h('div', { class: 'roster-scroll-box' }, [this.listContainer]),
+    ]);
+
+    this.mainGrid = h('div', { class: 'inspector-layout span-12' }, [
+      rosterPanel,
+      this.detailContainer,
     ]);
 
     this.root = h('div', { class: 'workspace' }, [this.emptyNotice, this.mainGrid]);
@@ -165,13 +260,13 @@ export class InspectorView {
     if (this.lastClassCount === classCount) return;
     this.lastClassCount = classCount;
     this.classSelect.replaceChildren(
-      h('option', { value: '-1', text: '全部阶级', selected: this.app.agentClass === -1 }),
+      h('option', { value: '-1', text: '全部地层', selected: this.app.agentClass === -1 }),
     );
     for (let index = 0; index < classCount; index += 1) {
       this.classSelect.append(
         h('option', {
           value: String(index),
-          text: `Class ${index}`,
+          text: classStratumLabel(index),
           selected: this.app.agentClass === index,
         }),
       );
@@ -185,6 +280,14 @@ export class InspectorView {
       if (this.app.agentFilter === 'alive' && !row.alive) return false;
       if (this.app.agentFilter === 'dead' && row.alive) return false;
       if (this.app.agentClass >= 0 && row.classIndex !== this.app.agentClass) return false;
+      if (
+        this.quickFilter === 'at_risk' &&
+        !(row.alive && row.needRatio !== null && row.needRatio < 1)
+      ) {
+        return false;
+      }
+      if (this.quickFilter === 'upper' && row.classIndex < 2) return false;
+      if (this.quickFilter === 'hub' && row.ties < 4) return false;
       return true;
     });
     const sortMode = this.app.agentSort;
@@ -208,11 +311,42 @@ export class InspectorView {
 
   private renderList(rows: readonly AgentRow[]): void {
     const filtered = this.computeFilteredRows(rows);
+    this.countLabel.textContent = `${filtered.length} / ${rows.length}`;
     this.listContainer.replaceChildren();
     if (filtered.length === 0) {
       this.pageBar.hidden = true;
+      this.lastRenderedIds = [];
+      const hasAnyFilter =
+        this.app.agentQuery.trim() !== '' ||
+        this.app.agentFilter !== 'all' ||
+        this.app.agentClass !== -1 ||
+        this.quickFilter !== 'all';
       this.listContainer.append(
-        h('li', { class: 'muted', style: 'padding:8px', text: '无匹配个体。' }),
+        h('li', { class: 'roster-empty-box' }, [
+          h('span', { class: 'muted', text: '当前筛选条件下无匹配个体。' }),
+          hasAnyFilter
+            ? h('button', {
+                class: 'btn btn-sm',
+                type: 'button',
+                text: '清除全部筛选',
+                onClick: () => {
+                  this.app.agentQuery = '';
+                  this.app.agentFilter = 'all';
+                  this.app.agentClass = -1;
+                  this.quickFilter = 'all';
+                  this.searchInput.value = '';
+                  this.clearSearchBtn.hidden = true;
+                  this.aliveSelect.value = 'all';
+                  this.classSelect.value = '-1';
+                  for (const [key, b] of this.quickPillButtons) {
+                    b.setAttribute('aria-pressed', String(key === 'all'));
+                  }
+                  this.pageIndex = 0;
+                  this.refreshRosterOnly();
+                },
+              })
+            : null,
+        ]),
       );
       return;
     }
@@ -221,6 +355,7 @@ export class InspectorView {
     if (this.pageIndex >= totalPages) this.pageIndex = totalPages - 1;
     const start = this.pageIndex * PAGE_SIZE;
     const pageSlice = filtered.slice(start, start + PAGE_SIZE);
+    this.lastRenderedIds = pageSlice.map((r) => r.id);
 
     if (totalPages > 1) {
       this.pageBar.hidden = false;
@@ -229,7 +364,7 @@ export class InspectorView {
           class: 'btn btn-sm btn-ghost',
           type: 'button',
           disabled: this.pageIndex === 0,
-          text: '‹ 上页',
+          text: '上页',
           onClick: () => {
             this.pageIndex = Math.max(0, this.pageIndex - 1);
             this.refreshRosterOnly();
@@ -244,7 +379,7 @@ export class InspectorView {
           class: 'btn btn-sm btn-ghost',
           type: 'button',
           disabled: this.pageIndex >= totalPages - 1,
-          text: '下页 ›',
+          text: '下页',
           onClick: () => {
             this.pageIndex = Math.min(totalPages - 1, this.pageIndex + 1);
             this.refreshRosterOnly();
@@ -264,6 +399,7 @@ export class InspectorView {
             'button',
             {
               type: 'button',
+              class: `roster-row ${row.alive ? '' : 'is-dead'}`.trim(),
               ariaCurrent: String(this.app.selectedAgentId === row.id),
               onClick: () => {
                 this.app.selectedAgentId = row.id;
@@ -273,15 +409,23 @@ export class InspectorView {
             },
             [
               h('div', { class: 'roster-item-top' }, [
+                h('span', { class: 'roster-id-cell' }, [
+                  classGlyph(row.classIndex, 11),
+                  h('span', { class: 'mono', text: `C${row.classIndex} ${row.id}` }),
+                  !row.alive ? h('span', { class: 'roster-dead-tag', text: '已故' }) : null,
+                  isAvatar ? badge('化身', 'info') : null,
+                ]),
                 h('span', {
-                  text: `${row.alive ? '●' : '○'} ${classSymbol(row.classIndex)} C${row.classIndex} ${row.id}`,
+                  class: 'mono roster-val-cell',
+                  text: formatNumber(row.value, 1),
                 }),
-                isAvatar ? badge('★ 化身', 'info') : null,
               ]),
-              h('span', {
-                class: 'roster-item-sub',
-                text: `V ${formatNumber(row.value, 1)} · ${row.needRatio === null ? '—' : formatPercent(row.needRatio, 0)} · ${Math.round(row.remainingLife)}d · ${row.ties}边`,
-              }),
+              h('div', { class: 'roster-item-sub mono' }, [
+                h('span', {
+                  text: `覆盖 ${row.needRatio === null ? '—' : formatPercent(row.needRatio, 0)} · 余命 ${Math.round(row.remainingLife)}d`,
+                }),
+                h('span', { text: `${row.ties} 边` }),
+              ]),
             ],
           ),
         ]),
@@ -344,26 +488,81 @@ export class InspectorView {
             ]),
           ]);
 
-    this.detailContainer.append(
-      // 象限 A：核心生存与阶级状态
+    // 顶部钻孔岩芯总览条（跨两列）
+    const coreBanner = h('section', { class: 'inspector-core-banner card card-lead' }, [
+      h('div', { class: 'card-body' }, [
+        h('div', { class: 'inspector-banner-head' }, [
+          h('div', {}, [
+            h('div', { class: 'core-id-row' }, [
+              h('strong', { class: 'core-id mono', text: detail.id }),
+              h('span', { class: 'core-stratum-tag', data: { c: String(detail.classIndex) } }, [
+                classGlyph(detail.classIndex, 13),
+                h('span', { text: classStratumLabel(detail.classIndex) }),
+              ]),
+              badge(detail.alive ? '存活' : '已故', detail.alive ? 'ok' : 'muted'),
+            ]),
+            h('p', {
+              class: 'core-sub',
+              text: `推算年龄约 ${detail.derivedAgeYears.toFixed(1)} 岁 · 历史最高 C${detail.maxClassIndex}（重返距离 d=${detail.returnDistance}）· 财富 ${formatNumber(detail.value, 2)}`,
+            }),
+          ]),
+          h('div', { class: 'actions-row' }, [
+            h(
+              'button',
+              {
+                class: 'btn btn-sm btn-ghost',
+                type: 'button',
+                title: '跳转回生态场并在画布上高亮定位此个体',
+                onClick: () => {
+                  this.app.selectedAgentId = detail.id;
+                  this.app.setSurface('sandbox');
+                },
+              },
+              [icon('crosshair', 12), h('span', { text: '生态场定位' })],
+            ),
+            h('button', {
+              class: `btn btn-sm ${isAvatar ? 'btn-primary' : ''}`.trim(),
+              type: 'button',
+              disabled: !detail.alive,
+              text: isAvatar ? '已设为化身' : '设为化身',
+              onClick: () => {
+                this.app.possessAgent(detail.id as AgentId, true);
+                this.app.setSurface('sandbox');
+              },
+            }),
+            h('button', {
+              class: 'btn btn-sm',
+              type: 'button',
+              disabled: !detail.alive,
+              title: '从当前检查点对该个体施加 ΔValue=+0.0001 微扰克隆',
+              text: '微扰克隆',
+              onClick: () => this.app.forkFocusedAgent(0.0001),
+            }),
+          ]),
+        ]),
+        renderDrillCoreStrip(lifePts, Math.max(1, snapshot.tick), detail.classIndex, {
+          width: 680,
+          height: 44,
+        }),
+        lineageStrip,
+      ]),
+    ]);
+
+    const detailGrid = h('div', { class: 'detail-grid' }, [
+      // 象限 A：核心生存与阶级任期台账
       card(
-        `${classSymbol(detail.classIndex)} ${detail.id} · 生存与阶级任期`,
+        '生存与阶级任期',
         [
           h('dl', { class: 'detail-list' }, [
-            h('dt', { text: '状态 / 推算年龄' }),
-            h('dd', {}, [
-              badge(detail.alive ? '存活' : '已故', detail.alive ? 'ok' : 'muted'),
-              h('span', { text: ` · 约 ${detail.derivedAgeYears.toFixed(1)} 岁` }),
-            ]),
             h('dt', { text: '当前阶级 / 历史最高' }),
             h('dd', {
-              text: `${classTitle(detail.classIndex)} / C${detail.maxClassIndex} (重返距离 d=${detail.returnDistance})`,
+              text: `${classTitle(detail.classIndex)} / C${detail.maxClassIndex} (d=${detail.returnDistance})`,
             }),
             h('dt', { text: 'Value / 当前需求线 need' }),
             h('dd', { text: `${formatNumber(detail.value)} / ${formatNumber(detail.need)}` }),
             h('dt', { text: 'needRatio / 低于阈值连日' }),
             h('dd', {
-              text: `${detail.needRatio === null ? '—' : formatPercent(detail.needRatio)} · streak ${detail.belowNeedStreak}/${state.config.need.belowNeedLimit}d`,
+              text: `${detail.needRatio === null ? '—' : formatPercent(detail.needRatio)} · ${detail.belowNeedStreak}/${state.config.need.belowNeedLimit}d`,
             }),
             h('dt', { text: '升阶净额 / 降阶费用' }),
             h('dd', {
@@ -386,37 +585,18 @@ export class InspectorView {
               text: `${detail.lastAscentTick ?? '—'} / ${detail.lastDescentTick ?? '—'}`,
             }),
           ]),
+          anatomy === null ? null : renderAccumulationAnatomy(anatomy),
+          anatomy === null ? null : renderAscentWaterfall(anatomy),
         ],
-        {
-          actions: [
-            h('button', {
-              class: `btn btn-sm ${isAvatar ? 'btn-primary' : ''}`.trim(),
-              type: 'button',
-              disabled: !detail.alive,
-              text: isAvatar ? '已设为化身' : '设为化身',
-              onClick: () => {
-                this.app.possessAgent(detail.id as AgentId, true);
-                this.app.setSurface('sandbox');
-              },
-            }),
-            h('button', {
-              class: 'btn btn-sm',
-              type: 'button',
-              disabled: !detail.alive,
-              title: '从当前检查点对该个体施加 ΔValue=+0.0001 微扰克隆',
-              text: '微扰克隆',
-              onClick: () => this.app.forkFocusedAgent(0.0001),
-            }),
-          ],
-        },
+        { subtitle: '核心引擎状态只读快照，禁止手动修改权威数值' },
       ),
 
-      // 象限 B：决策 X 光
+      // 象限 B：决策 X 光管线
       card('决策 X 光', [decisionView(decisions), executionView(execution)], {
-        subtitle: '枚举候选 → 策略概率 → 选定行动 → 核心结算实际执行',
+        subtitle: '合法候选 → 策略概率分布 → 选定行动 → 核心实际执行',
       }),
 
-      // 象限 C：人生阶梯带、代际血脉与复式账本
+      // 象限 C：人生阶梯带与财富复式账本
       card(
         '人生轨迹与财富复式账本',
         [
@@ -425,14 +605,11 @@ export class InspectorView {
             Math.max(1, snapshot.tick),
             state.config.population.classCount,
           ),
-          lineageStrip,
-          anatomy === null ? null : renderAccumulationAnatomy(anatomy),
-          anatomy === null ? null : renderAscentWaterfall(anatomy),
           wealthLedgerView(ledger),
           eventLedger(events),
         ],
         {
-          subtitle: '阶层升降阶梯带 · 代际血脉 · 机制因子 · 逐笔 Value 复式账本',
+          subtitle: '阶层升降阶梯与逐笔 Value 复式会计分录',
         },
       ),
 
@@ -453,15 +630,17 @@ export class InspectorView {
               ),
           h('p', {
             class: 'muted',
-            style: 'margin:6px 0 0',
-            text: `邻居 ${detail.neighbors.length}/${state.config.network.maxDegree} 人 · 邻居中位数财富 ${formatNumber(detail.neighborMedianValue)}（点击拓扑节点可直接跳转）。界面只读，微扰通过专门分叉操作完成。`,
+            style: 'margin:8px 0 0;font-size:12px',
+            text: `邻居 ${detail.neighbors.length}/${state.config.network.maxDegree} 人 · 邻居中位数财富 ${formatNumber(detail.neighborMedianValue)}（点击拓扑节点可跳转检视）。`,
           }),
         ],
         {
-          subtitle: '金色实线为跨阶层连边，灰色虚线为同阶层连边',
+          subtitle: '金矿色实线为跨地层连边，灰虚线为同地层连边',
         },
       ),
-    );
+    ]);
+
+    this.detailContainer.append(coreBanner, detailGrid);
   }
 
   update(): void {
@@ -485,7 +664,14 @@ export class InspectorView {
     if (this.searchInput.value !== this.app.agentQuery) {
       this.searchInput.value = this.app.agentQuery;
     }
+    this.clearSearchBtn.hidden = this.app.agentQuery.trim() === '';
     this.renderList(rows);
+    const activeRow = this.listContainer.querySelector<HTMLElement>(
+      '.roster-row[aria-current="true"]',
+    );
+    if (activeRow !== null && typeof activeRow.scrollIntoView === 'function') {
+      activeRow.scrollIntoView({ block: 'nearest' });
+    }
     this.renderDetail();
   }
 }
@@ -502,42 +688,43 @@ function decisionView(decisions: ReturnType<typeof decisionsForAgent>): HTMLElem
   }
   const list = h('div', { class: 'decision-xray-list' });
   for (const decision of decisions) {
+    // 管线摘要条
+    const pipeline = h('div', { class: 'xray-pipeline mono' }, [
+      h('span', { class: 'xray-stage', text: `候选 ${decision.legalActions.length}` }),
+      h('span', { class: 'xray-sep', text: '→' }),
+      h('span', { class: 'xray-stage', text: decision.policyVersion }),
+      h('span', { class: 'xray-sep', text: '→' }),
+      h('strong', { class: 'xray-stage is-selected', text: decision.selectedAction }),
+    ]);
+
     const bars = h('div', { class: 'prob-bars-wrap' });
     for (const probability of decision.probabilities.slice(0, 6)) {
       const isChosen = probability.action === decision.selectedAction;
       bars.append(
-        h('div', { class: 'prob-bar' }, [
-          h('span', {
-            class: isChosen ? 'prob-action-chosen' : '',
-            text: `${isChosen ? '▸ ' : ''}${probability.action}`,
-          }),
+        h('div', { class: `prob-row ${isChosen ? 'is-chosen' : ''}`.trim() }, [
+          h('span', { class: 'mono prob-label', text: probability.action }),
           h('div', { class: 'prob-track' }, [
             h('div', {
               class: 'prob-fill',
-              style: `width:${Math.max(1, probability.value * 100).toFixed(2)}%;background:${isChosen ? 'var(--accent)' : 'var(--text-muted)'}`,
+              style: `width:${Math.max(1, probability.value * 100).toFixed(2)}%;background:${isChosen ? 'var(--now)' : 'var(--ink-2)'}`,
             }),
           ]),
-          h('span', { text: formatPercent(probability.value) }),
+          h('span', { class: 'mono prob-pct', text: formatPercent(probability.value) }),
         ]),
       );
     }
     list.append(
       h('div', { class: 'decision-xray-item' }, [
         h('div', { class: 'actions-row' }, [
-          badge(`tick ${decision.tick}`, 'muted'),
-          badge(decision.policyVersion, 'info'),
+          badge(`t ${decision.tick}`, 'muted'),
           decision.promptStyle === null ? null : badge(decision.promptStyle, 'muted'),
           badge(decision.source, decision.source === 'fallback' ? 'warn' : 'muted'),
           decision.fallbackReason === null ? null : badge(decision.fallbackReason, 'danger'),
+          decision.requestedAction !== null && decision.requestedAction !== decision.selectedAction
+            ? badge(`请求 ${decision.requestedAction}`, 'warn')
+            : null,
         ]),
-        h('p', { style: 'margin:4px 0' }, [
-          h('span', { class: 'muted', text: '选定行动 selectedAction: ' }),
-          h('strong', { class: 'mono', text: decision.selectedAction }),
-          h('span', {
-            class: 'muted',
-            text: ` · 请求=${decision.requestedAction ?? '—'} · 合法候选 ${decision.legalActions.length} 项`,
-          }),
-        ]),
+        pipeline,
         bars,
         h('details', { style: 'margin-top:6px' }, [
           h('summary', {
@@ -569,7 +756,7 @@ function decisionView(decisions: ReturnType<typeof decisionsForAgent>): HTMLElem
 
 function executionView(execution: ReturnType<typeof latestExecution>): HTMLElement {
   if (execution === null) return h('p', { class: 'muted', text: '尚无核心执行记录。' });
-  return h('div', { class: 'notice', style: 'margin-top:8px' }, [
+  return h('div', { class: 'notice', style: 'margin-top:10px' }, [
     h('strong', { text: '核心实际执行：' }),
     h('span', {
       class: 'mono',
@@ -580,25 +767,41 @@ function executionView(execution: ReturnType<typeof latestExecution>): HTMLEleme
 }
 
 function wealthLedgerView(ledger: ReturnType<typeof agentWealthLedger>): HTMLElement {
-  if (ledger.length === 0)
-    return h('p', { class: 'muted', text: '近期缓冲区内尚无财富变动分录。' });
-  return table(
-    ['tick', '原因 (cause)', '变动前', 'ΔValue', '变动后'],
-    ledger
-      .slice(0, 12)
-      .map((row) => [
-        `${row.tick}`,
+  if (ledger.length === 0) {
+    return h('p', {
+      class: 'muted',
+      style: 'margin-top:10px;font-size:12px',
+      text: '近期缓冲区内尚无财富变动分录。',
+    });
+  }
+  return h('div', { style: 'margin-top:10px' }, [
+    table(
+      ['tick', '原因 (cause)', '变动前', 'ΔValue', '变动后'],
+      ledger.slice(0, 14).map((row) => [
+        h('span', { class: 'mono muted', text: String(row.tick) }),
         row.referenceId === null ? row.cause : `${row.cause} (${row.referenceId})`,
-        formatNumber(row.before, 2),
-        `${row.delta >= 0 ? '+' : ''}${formatNumber(row.delta, 2)}`,
-        formatNumber(row.after, 2),
+        h('span', { class: 'mono', text: formatNumber(row.before, 2) }),
+        h('span', { class: 'delta-cell mono' }, [
+          directionGlyph(row.delta > 0 ? 'up' : row.delta < 0 ? 'down' : 'flat', 8),
+          h('span', {
+            text: `${row.delta >= 0 ? '+' : ''}${formatNumber(row.delta, 2)}`,
+          }),
+        ]),
+        h('span', { class: 'mono', text: formatNumber(row.after, 2) }),
       ]),
-    { maxHeight: 190 },
-  );
+      { maxHeight: 200 },
+    ),
+  ]);
 }
 
 function eventLedger(events: ReturnType<typeof agentEvents>): HTMLElement {
-  if (events.length === 0) return h('p', { class: 'muted', text: '近期无其他关联事件。' });
+  if (events.length === 0) {
+    return h('p', {
+      class: 'muted',
+      style: 'margin-top:8px;font-size:12px',
+      text: '近期无其他关联事件。',
+    });
+  }
   return h('details', { style: 'margin-top:10px' }, [
     h('summary', {
       class: 'muted',

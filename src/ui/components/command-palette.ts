@@ -24,20 +24,25 @@ export class CommandPalette {
     const input = h('input', {
       class: 'cmd-input',
       type: 'text',
-      placeholder: '输入命令或跳转工作区…',
+      placeholder: '输入命令、工作区或已校准预设…',
       ariaLabel: '搜索命令',
     }) as HTMLInputElement;
 
     const renderList = (): void => {
+      if (this.filtered.length === 0) {
+        list.replaceChildren(h('li', { class: 'cmd-empty muted', text: '未找到匹配命令。' }));
+        return;
+      }
       list.replaceChildren(
         ...this.filtered.map((item, idx) => {
+          const isActive = idx === this.activeIndex;
           const btn = h(
             'button',
             {
               class: 'cmd-item',
               type: 'button',
               role: 'option',
-              ariaSelected: String(idx === this.activeIndex),
+              ariaSelected: String(isActive),
               onClick: () => {
                 this.close();
                 item.run();
@@ -56,6 +61,10 @@ export class CommandPalette {
           return h('li', {}, [btn]);
         }),
       );
+      const selected = list.querySelector('.cmd-item[aria-selected="true"]');
+      if (selected !== null && typeof selected.scrollIntoView === 'function') {
+        selected.scrollIntoView({ block: 'nearest' });
+      }
     };
 
     input.addEventListener('input', () => {

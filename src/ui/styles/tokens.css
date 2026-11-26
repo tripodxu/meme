@@ -1,109 +1,144 @@
 @layer tokens {
   :root,
   [data-theme='paper'] {
-    /* Editorial Paper — 瑞士科研出版物暖纸默认主题 */
-    --n-0: oklch(0.968 0.005 85); /* #F5F4F0 暖纸画布 */
-    --n-1: oklch(1 0 0); /* #FFFFFF 纯白数据面 */
-    --n-2: oklch(0.955 0.005 85); /* 次级抬升面 */
-    --n-3: oklch(0.922 0.006 85); /* 交互悬停态 */
+    /* =====================================================================
+       Strata Observatory · Limestone (石灰岩浅色，默认)
+       冷石灰底面 × 五种矿物阶级色 × 单一勘探橙强调色
+       内部 theme ID 维持 paper/obsidian，确保 stratify.settings.v1 零迁移。
+       ===================================================================== */
+    --ground: oklch(0.968 0.005 235);
+    --surface: oklch(0.992 0.002 235);
+    --sunken: oklch(0.942 0.007 235);
+    --hover-surface: oklch(0.955 0.006 235);
 
-    --line: oklch(0.2 0.008 85 / 0.1);
-    --line-strong: oklch(0.2 0.008 85 / 0.22);
+    --ink-1: oklch(0.22 0.014 255);
+    --ink-2: oklch(0.4 0.014 255);
+    --ink-3: oklch(0.49 0.012 255);
+    --ink-disabled: oklch(0.58 0.01 255);
 
-    --fg-1: oklch(0.21 0.006 285); /* #18181B 炭墨主字 */
-    --fg-2: oklch(0.42 0.008 285); /* 次级正文 */
-    --fg-3: oklch(0.55 0.008 285); /* 弱化注释/单位 */
-    --fg-disabled: oklch(0.65 0.006 285);
+    --rule: oklch(0.22 0.014 255 / 0.11);
+    --rule-2: oklch(0.22 0.014 255 / 0.22);
+    --rule-ink: var(--ink-1);
 
-    /* 单一克制主强调色：钴墨蓝 */
-    --accent: oklch(0.47 0.15 256);
-    --accent-strong: oklch(0.4 0.16 256);
-    --accent-fg: oklch(0.99 0 0);
-    --accent-wash: oklch(0.47 0.15 256 / 0.09);
+    /* 单一强调色：勘探橙 = 此刻 / 化身 / 主动作 */
+    --now: oklch(0.68 0.175 48);
+    --now-strong: oklch(0.63 0.178 46);
+    --now-ink: oklch(0.48 0.155 44);
+    --now-on: oklch(0.18 0.025 45);
+    --now-wash: oklch(0.68 0.175 48 / 0.14);
 
-    /* 语义状态色（必配图标或文字，绝不单靠颜色） */
-    --ok: oklch(0.51 0.13 158);
-    --warn: oklch(0.62 0.14 72);
-    --danger: oklch(0.53 0.18 22);
-    --replay: oklch(0.49 0.14 282);
+    /* 五阶级矿物色谱（三通道冗余：色相 × 岩性纹理 × 几何符号） */
+    --c0: oklch(0.52 0.022 255); /* 页岩 Shale      · 水平短划 · ○ */
+    --c1: oklch(0.56 0.085 152); /* 粉砂岩 Siltstone · 点状     · △ */
+    --c2: oklch(0.54 0.095 234); /* 灰岩 Limestone  · 砖纹     · □ */
+    --c3: oklch(0.49 0.105 316); /* 片岩 Schist     · 折线     · ◇ */
+    --c4: oklch(0.64 0.135 80); /* 金矿脉 Gold vein · 斜线     · ☆ */
+    --band-a: 0.075;
+    --pat-a: 0.3;
 
-    /* 五阶级出版级科学色板（低饱和高辨识、色觉友好、禁红绿偏见） */
-    --class-0: oklch(0.53 0.015 260); /* 石板灰 ○ */
-    --class-1: oklch(0.5 0.11 238); /* 普鲁士蓝 △ */
-    --class-2: oklch(0.53 0.1 182); /* 孔雀青 □ */
-    --class-3: oklch(0.51 0.12 292); /* 烟紫 ◇ */
-    --class-4: oklch(0.62 0.14 70); /* 赭金 ☆ */
+    /* 语义状态信号色（必配绘制图标与文字，绝不单靠颜色） */
+    --ok: oklch(0.46 0.115 160);
+    --warn: oklch(0.5 0.13 72);
+    --danger: oklch(0.48 0.185 22);
+    --replay: oklch(0.46 0.135 282);
 
-    /* 行动编码色 */
-    --action-accumulate: oklch(0.52 0.015 260);
-    --action-ascend: oklch(0.47 0.15 256);
-    --action-descend: oklch(0.6 0.15 52);
-    --action-compete: oklch(0.51 0.13 296);
+    /* 行动编码（克制映射至地层与中性墨色，避免额外分散色相） */
+    --action-accumulate: var(--c0);
+    --action-ascend: var(--c2);
+    --action-descend: var(--now-ink);
+    --action-compete: var(--c3);
 
-    /* 极轻投影（仅浮层/对话框） */
-    --elev-1: 0 2px 8px oklch(0.18 0.01 85 / 0.08);
-    --elev-2: 0 12px 32px oklch(0.18 0.01 85 / 0.14);
+    /* 阴影仅用于真正浮动的层（浮层、对话框、命令面板），带冷石灰偏移着色 */
+    --elev-1: 0 4px 14px oklch(0.22 0.015 245 / 0.11), 0 1px 3px oklch(0.22 0.015 245 / 0.08);
+    --elev-2: 0 16px 40px oklch(0.2 0.018 245 / 0.18), 0 4px 12px oklch(0.2 0.018 245 / 0.1);
 
-    /* 兼容映射 */
-    --bg-canvas: var(--n-0);
+    /* ---------- 兼容旧令牌别名（确保零破坏过渡） ---------- */
+    --n-0: var(--ground);
+    --n-1: var(--surface);
+    --n-2: var(--sunken);
+    --n-3: var(--hover-surface);
+    --line: var(--rule);
+    --line-strong: var(--rule-2);
+    --fg-1: var(--ink-1);
+    --fg-2: var(--ink-2);
+    --fg-3: var(--ink-3);
+    --fg-disabled: var(--ink-disabled);
+
+    --bg-canvas: var(--ground);
     --bg-canvas-glow: none;
-    --bg-panel: var(--n-1);
-    --bg-panel-subtle: oklch(0.982 0.003 85);
-    --bg-elevated: var(--n-2);
-    --bg-interactive: var(--n-3);
-    --bg-glass: oklch(0.975 0.004 85 / 0.92);
-    --bg-card-header: oklch(0.985 0.002 85);
+    --bg-panel: var(--surface);
+    --bg-panel-subtle: var(--ground);
+    --bg-elevated: var(--sunken);
+    --bg-interactive: var(--hover-surface);
+    --bg-glass: oklch(0.992 0.002 235 / 0.94);
+    --bg-card-header: var(--surface);
 
-    --border-subtle: var(--line);
-    --border-strong: var(--line-strong);
-    --border-highlight: oklch(0.47 0.15 256 / 0.45);
-    --border-focus: var(--accent);
+    --border-subtle: var(--rule);
+    --border-strong: var(--rule-2);
+    --border-highlight: var(--now);
+    --border-focus: var(--now);
 
-    --text-primary: var(--fg-1);
-    --text-secondary: var(--fg-2);
-    --text-muted: var(--fg-3);
+    --text-primary: var(--ink-1);
+    --text-secondary: var(--ink-2);
+    --text-muted: var(--ink-3);
 
-    --accent-soft: var(--accent-wash);
+    --accent: var(--now-ink);
+    --accent-strong: var(--now-strong);
+    --accent-fg: var(--now-on);
+    --accent-wash: var(--now-wash);
+    --accent-soft: var(--now-wash);
     --accent-glow: none;
-    --violet: var(--class-3);
-    --violet-soft: oklch(0.51 0.12 292 / 0.09);
-    --gold: var(--class-4);
-    --gold-soft: oklch(0.62 0.14 70 / 0.1);
 
-    --class-0-color: var(--class-0);
-    --class-1-color: var(--class-1);
-    --class-2-color: var(--class-2);
-    --class-3-color: var(--class-3);
-    --class-4-color: var(--class-4);
+    --violet: var(--c3);
+    --violet-soft: oklch(0.49 0.105 316 / 0.1);
+    --gold: var(--c4);
+    --gold-soft: oklch(0.64 0.135 80 / 0.12);
+
+    --class-0: var(--c0);
+    --class-1: var(--c1);
+    --class-2: var(--c2);
+    --class-3: var(--c3);
+    --class-4: var(--c4);
+    --class-0-color: var(--c0);
+    --class-1-color: var(--c1);
+    --class-2-color: var(--c2);
+    --class-3-color: var(--c3);
+    --class-4-color: var(--c4);
 
     --status-ok: var(--ok);
     --status-warn: var(--warn);
     --status-danger: var(--danger);
     --status-replay: var(--replay);
 
-    --font-sans:
-      'Inter Variable', 'Inter', 'HarmonyOS Sans SC', 'PingFang SC', 'Segoe UI',
-      'Microsoft YaHei UI', system-ui, -apple-system, sans-serif;
-    --font-mono:
-      'JetBrains Mono', 'Cascadia Mono', 'Fira Code', ui-monospace, 'SFMono-Regular', monospace;
+    /* ---------- 字体体系：Atkinson Hyperlegible + 现代无衬线中文栈 ---------- */
+    --font-ui:
+      'Atkinson Hyperlegible Next', 'HarmonyOS Sans SC', 'PingFang SC', 'Noto Sans SC',
+      'Source Han Sans SC', 'Microsoft YaHei UI', system-ui, sans-serif;
+    --font-data:
+      'Atkinson Hyperlegible Mono', 'HarmonyOS Sans SC', 'Noto Sans SC', ui-monospace,
+      'SFMono-Regular', monospace;
+    --font-sans: var(--font-ui);
+    --font-mono: var(--font-data);
 
+    /* 固定操作型字阶（比例 ~1.2） */
     --t-micro: 11px;
     --t-xs: 12px;
     --t-sm: 13px;
     --t-md: 14px;
     --t-lg: 16px;
-    --t-xl: 20px;
-    --t-num: 26px;
+    --t-xl: 22px;
+    --t-num: 30px;
 
     --text-2xs: var(--t-micro);
     --text-xs: var(--t-xs);
     --text-sm: var(--t-sm);
-    --text-base: var(--t-sm);
+    --text-base: var(--t-md);
     --text-md: var(--t-md);
     --text-lg: var(--t-lg);
     --text-xl: var(--t-xl);
     --text-kpi: var(--t-num);
 
+    /* 间距刻度 */
     --space-1: 4px;
     --space-2: 8px;
     --space-3: 12px;
@@ -112,91 +147,122 @@
     --space-6: 32px;
     --space-7: 48px;
 
-    --radius-xs: 4px;
-    --radius-sm: 6px;
-    --radius: 8px;
-    --radius-lg: 8px;
-    --radius-pill: 999px;
+    /* 统一形状语法：控件 2px 直角，区块 0 规则线，仅状态点为圆 */
+    --r: 2px;
+    --radius-xs: 2px;
+    --radius-sm: 2px;
+    --radius: 2px;
+    --radius-lg: 2px;
+    --radius-pill: 2px;
 
-    --ctrl-sm: 24px;
-    --ctrl-md: 28px;
-    --ctrl-lg: 32px;
+    --ctrl-sm: 26px;
+    --ctrl-md: 30px;
+    --ctrl-lg: 36px;
 
     --shadow-sm: none;
     --shadow: var(--elev-1);
     --shadow-glow: none;
-    --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --ease-out: var(--ease);
   }
 
   [data-theme='obsidian'] {
-    /* Graphite Dark — 无彩度纯石墨暗房（零霓虹蓝偏/发光） */
-    --n-0: oklch(0.155 0.002 260); /* #111113 */
-    --n-1: oklch(0.195 0.002 260); /* #18181B */
-    --n-2: oklch(0.235 0.003 260);
-    --n-3: oklch(0.285 0.003 260);
+    /* =====================================================================
+       Strata Observatory · Basalt (玄武岩暗房)
+       独立调校的冷玄武岩底面与提亮矿物色，而非简单反相
+       ===================================================================== */
+    --ground: oklch(0.18 0.008 255);
+    --surface: oklch(0.215 0.009 255);
+    --sunken: oklch(0.155 0.007 255);
+    --hover-surface: oklch(0.25 0.01 255);
 
-    --line: oklch(0.95 0 0 / 0.1);
-    --line-strong: oklch(0.95 0 0 / 0.2);
+    --ink-1: oklch(0.945 0.006 235);
+    --ink-2: oklch(0.78 0.008 235);
+    --ink-3: oklch(0.66 0.008 235);
+    --ink-disabled: oklch(0.54 0.006 235);
 
-    --fg-1: oklch(0.95 0.002 260);
-    --fg-2: oklch(0.76 0.004 260);
-    --fg-3: oklch(0.6 0.004 260);
-    --fg-disabled: oklch(0.52 0.003 260);
+    --rule: oklch(0.945 0.006 235 / 0.11);
+    --rule-2: oklch(0.945 0.006 235 / 0.22);
+    --rule-ink: var(--ink-1);
 
-    --accent: oklch(0.75 0.11 245);
-    --accent-strong: oklch(0.68 0.12 245);
-    --accent-fg: oklch(0.14 0.02 245);
-    --accent-wash: oklch(0.75 0.11 245 / 0.13);
+    --now: oklch(0.73 0.165 50);
+    --now-strong: oklch(0.77 0.16 52);
+    --now-ink: oklch(0.79 0.145 54);
+    --now-on: oklch(0.16 0.025 45);
+    --now-wash: oklch(0.73 0.165 50 / 0.17);
 
-    --ok: oklch(0.74 0.12 158);
-    --warn: oklch(0.8 0.12 75);
-    --danger: oklch(0.69 0.16 22);
-    --replay: oklch(0.72 0.11 282);
+    --c0: oklch(0.68 0.02 255);
+    --c1: oklch(0.74 0.08 152);
+    --c2: oklch(0.72 0.09 232);
+    --c3: oklch(0.7 0.105 316);
+    --c4: oklch(0.81 0.125 84);
+    --band-a: 0.09;
+    --pat-a: 0.28;
 
-    --class-0: oklch(0.64 0.015 260);
-    --class-1: oklch(0.72 0.095 238);
-    --class-2: oklch(0.74 0.095 182);
-    --class-3: oklch(0.73 0.11 292);
-    --class-4: oklch(0.82 0.12 72);
+    --ok: oklch(0.74 0.115 160);
+    --warn: oklch(0.8 0.125 78);
+    --danger: oklch(0.71 0.165 24);
+    --replay: oklch(0.74 0.115 284);
 
-    --action-accumulate: oklch(0.68 0.015 260);
-    --action-ascend: oklch(0.75 0.11 245);
-    --action-descend: oklch(0.76 0.13 52);
-    --action-compete: oklch(0.73 0.12 296);
+    --action-accumulate: var(--c0);
+    --action-ascend: var(--c2);
+    --action-descend: var(--now-ink);
+    --action-compete: var(--c3);
 
-    --elev-1: 0 4px 16px oklch(0.05 0 0 / 0.5);
-    --elev-2: 0 14px 36px oklch(0.04 0 0 / 0.65);
+    --elev-1: 0 6px 20px oklch(0.05 0.005 255 / 0.52);
+    --elev-2: 0 18px 44px oklch(0.04 0.005 255 / 0.7);
 
-    --bg-canvas: var(--n-0);
+    --n-0: var(--ground);
+    --n-1: var(--surface);
+    --n-2: var(--sunken);
+    --n-3: var(--hover-surface);
+    --line: var(--rule);
+    --line-strong: var(--rule-2);
+    --fg-1: var(--ink-1);
+    --fg-2: var(--ink-2);
+    --fg-3: var(--ink-3);
+    --fg-disabled: var(--ink-disabled);
+
+    --bg-canvas: var(--ground);
     --bg-canvas-glow: none;
-    --bg-panel: var(--n-1);
-    --bg-panel-subtle: oklch(0.175 0.002 260);
-    --bg-elevated: var(--n-2);
-    --bg-interactive: var(--n-3);
-    --bg-glass: oklch(0.165 0.002 260 / 0.9);
-    --bg-card-header: oklch(0.21 0.002 260 / 0.6);
+    --bg-panel: var(--surface);
+    --bg-panel-subtle: var(--sunken);
+    --bg-elevated: var(--sunken);
+    --bg-interactive: var(--hover-surface);
+    --bg-glass: oklch(0.215 0.009 255 / 0.94);
+    --bg-card-header: var(--surface);
 
-    --border-subtle: var(--line);
-    --border-strong: var(--line-strong);
-    --border-highlight: oklch(0.75 0.11 245 / 0.45);
-    --border-focus: var(--accent);
+    --border-subtle: var(--rule);
+    --border-strong: var(--rule-2);
+    --border-highlight: var(--now);
+    --border-focus: var(--now);
 
-    --text-primary: var(--fg-1);
-    --text-secondary: var(--fg-2);
-    --text-muted: var(--fg-3);
+    --text-primary: var(--ink-1);
+    --text-secondary: var(--ink-2);
+    --text-muted: var(--ink-3);
 
-    --accent-soft: var(--accent-wash);
+    --accent: var(--now-ink);
+    --accent-strong: var(--now-strong);
+    --accent-fg: var(--now-on);
+    --accent-wash: var(--now-wash);
+    --accent-soft: var(--now-wash);
     --accent-glow: none;
-    --violet: var(--class-3);
-    --violet-soft: oklch(0.73 0.11 292 / 0.13);
-    --gold: var(--class-4);
-    --gold-soft: oklch(0.82 0.12 72 / 0.13);
 
-    --class-0-color: var(--class-0);
-    --class-1-color: var(--class-1);
-    --class-2-color: var(--class-2);
-    --class-3-color: var(--class-3);
-    --class-4-color: var(--class-4);
+    --violet: var(--c3);
+    --violet-soft: oklch(0.7 0.105 316 / 0.15);
+    --gold: var(--c4);
+    --gold-soft: oklch(0.81 0.125 84 / 0.16);
+
+    --class-0: var(--c0);
+    --class-1: var(--c1);
+    --class-2: var(--c2);
+    --class-3: var(--c3);
+    --class-4: var(--c4);
+    --class-0-color: var(--c0);
+    --class-1-color: var(--c1);
+    --class-2-color: var(--c2);
+    --class-3-color: var(--c3);
+    --class-4-color: var(--c4);
 
     --status-ok: var(--ok);
     --status-warn: var(--warn);

@@ -13,33 +13,30 @@ import {
   summarizeWindowStats,
   type WindowAggregate,
 } from '../../app/view-model.js';
-import type { Series } from '../charts/core.js';
+import type { RangeStripItem, Series } from '../charts/core.js';
 import {
   emptyChart,
   renderBarChart,
   renderHeatmap,
   renderLineChart,
   renderLorenzChart,
-  renderRadarChart,
+  renderRangeStripChart,
   renderStackedArea,
+  svgEl,
 } from '../charts/core.js';
 import { renderFlowRibbon } from '../charts/flow-ribbon.js';
 import { sampleRows } from '../charts/lttb.js';
 import { renderPhasePortrait, type PhaseYAxis } from '../charts/phase-portrait.js';
 import { chartFrame } from '../components/chart-frame.js';
 import { icon } from '../components/icon.js';
-import { badge, card, CLASS_SYMBOLS, h, table } from '../dom.js';
+import { badge, classStratumLabel, h, table } from '../dom.js';
+import { classGlyph, directionGlyph } from '../strata/glyph.js';
+import { stratumPatternUrl } from '../strata/lithology.js';
 import type { StratifyApp } from '../app.js';
 
-const CLASS_COLORS = [
-  'var(--class-0-color)',
-  'var(--class-1-color)',
-  'var(--class-2-color)',
-  'var(--class-3-color)',
-  'var(--class-4-color)',
-] as const;
+const CLASS_COLORS = ['var(--c0)', 'var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)'] as const;
 
-/** 预降采样绘制点数上限：彻底消除每帧对数万行 stats 做 20 次全量 .map() 的 GC 卡顿。 */
+/** 预降采样绘制点数上限：避免长周期每帧全量映射造成 GC 卡顿。 */
 const PRE_SAMPLE_LIMIT = 520;
 
 export function renderOverview(root: HTMLElement, app: StratifyApp): void {
@@ -47,7 +44,6 @@ export function renderOverview(root: HTMLElement, app: StratifyApp): void {
   const classCount = snapshot.config?.population.classCount ?? 5;
   const winSummary = summarizeWindowStats(snapshot.stats, app.overviewWindow, classCount);
   const zoomedRows = sliceZoomRange(winSummary.rows, app.zoomRange[0], app.zoomRange[1]);
-  // 绘图序列仅对窗口内已过滤行做预降采样，指标均值仍由全量原始序列计算
   const plotRows = sampleRows(zoomedRows, PRE_SAMPLE_LIMIT);
   const ghostRows =
     app.importedBundle === null
@@ -73,22 +69,26 @@ export function renderOverview(root: HTMLElement, app: StratifyApp): void {
       ? null
       : firstDivergenceTick(snapshot.stats, app.importedBundle.stats);
 
+  // 顶部紧凑工具条
   const windowToolbar = h('div', { class: 'window-toolbar span-12' }, [
     h('div', { class: 'actions-row' }, [
-      h('span', { class: 'muted', style: 'font-size:12px', text: '区间缩放：' }),
-      ...zoomPresets.map((zp) => {
-        const active = app.zoomRange[0] === zp.range[0] && app.zoomRange[1] === zp.range[1];
-        return h('button', {
-          class: `btn btn-sm ${active ? 'btn-primary' : 'btn-ghost'}`.trim(),
-          type: 'button',
-          ariaPressed: String(active),
-          text: zp.label,
-          onClick: () => {
-            app.zoomRange = zp.range;
-            app.render();
-          },
-        });
-      }),
+      h('span', { class: 'muted', style: 'font-size:12px', text: '区间缩放' }),
+      h(
+        'div',
+        { class: 'segmented', role: 'group', ariaLabel: '区间缩放' },
+        zoomPresets.map((zp) => {
+          const active = app.zoomRange[0] === zp.range[0] && app.zoomRange[1] === zp.range[1];
+          return h('button', {
+            type: 'button',
+            ariaPressed: String(active),
+            text: zp.label,
+            onClick: () => {
+              app.zoomRange = zp.range;
+              app.render();
+            },
+          });
+        }),
+      ),
     ]),
     h('div', { class: 'actions-row' }, [
       ghostRows.length > 0
@@ -131,44 +131,106 @@ export function renderOverview(root: HTMLElement, app: StratifyApp): void {
     ]),
   ]);
 
+  // 1. 第一层：结构指纹条（一根规则线上的八个大数字，取代等权卡片墙）
+  const fingerprintSection = h('section', { class: 'fingerprint-section span-12' }, [
+    h('header', { class: 'fingerprint-head' }, [
+      h('div', { class: 'card-title-line' }, [
+        h('h2', { class: 'ws-title-sm', text: '结构指纹与核心指标' }),
+        h('span', { class: 'chart-win-tag mono', text: winSummary.spec.shortLabel }),
+      ]),
+      h('div', { class: 'actions-row' }, [
+        snapshot.aliveCount === 0 && snapshot.tick > 0
+          ? badge('全死亡：不可用于结构判异', 'danger')
+          : h('span', {
+              class: 'mono muted',
+              style: 'font-size:12px',
+              text: `存活 ${snapshot.aliveCount} · ${snapshot.endReason ?? snapshot.status}`,
+            }),
+      ]),
+    ]),
+    fingerprintStrip(snapshot),
+    h('div', { class: 'fingerprint-caption' }, [
+      h('span', {
+        text: `${winSummary.spec.label}（已观测 ${winSummary.sampleCount} tick）· 实时值取最新已结算 tick`,
+      }),
+      h('span', { text: '终局值不得冒名窗口均值' }),
+    ]),
+    app.overviewTableMode ? windowSummaryTable(winSummary) : null,
+  ]);
+
+  // 全页单一空态：运行前（0 tick）只出现一次地层沉积示意空态，消灭十一个虚线空框
+  if (snapshot.stats.length === 0) {
+    root.append(windowToolbar, fingerprintSection, unifiedEmptyStage(app));
+    return;
+  }
+
+  // 若已运行但尚未抵达所选窗口（如长实验刚跑 50 tick 却选了 w1），给出明确指引而非十张空白图
+  if (winSummary.sampleCount === 0 && app.overviewWindow !== 'all') {
+    root.append(
+      windowToolbar,
+      fingerprintSection,
+      h('section', { class: 'strata-empty-stage span-12' }, [
+        h('div', { class: 'strata-empty-copy' }, [
+          h('strong', {
+            text: `当前进度 Tick ${snapshot.tick.toLocaleString()} 尚未进入 ${winSummary.spec.label}`,
+          }),
+          h('p', {
+            text: `该评估窗口从 Tick ${winSummary.spec.startTick.toLocaleString()} 起采样本；可切回「全周期」查看已沉积轨迹，或继续推进仿真至窗口区间。`,
+          }),
+          h('div', { class: 'actions-row', style: 'margin-top:10px' }, [
+            h('button', {
+              class: 'btn btn-primary btn-sm',
+              type: 'button',
+              text: '切回「全周期」',
+              onClick: () => {
+                app.overviewWindow = 'all';
+                app.render(false);
+              },
+            }),
+            snapshot.tick < snapshot.totalTicks
+              ? h('button', {
+                  class: 'btn btn-sm',
+                  type: 'button',
+                  text: '继续运行',
+                  onClick: () => app.togglePlayPause(),
+                })
+              : null,
+          ]),
+        ]),
+      ]),
+    );
+    return;
+  }
+
   root.append(
     windowToolbar,
+    fingerprintSection,
+
+    // 2. 第二层主视觉：8 列阶级地层堆叠 + 存活总数双轨 | 4 列五维点+范围条（取代雷达图）
     h('div', { class: 'span-8' }, [
       chartFrame(
-        '结构指纹与核心指标',
-        [kpiGrid(snapshot), app.overviewTableMode ? windowSummaryTable(winSummary) : null],
+        '阶级结构堆叠',
+        [classChart(plotRows, classCount), aliveTrackChart(plotRows), classLegend()],
         {
+          lead: true,
           windowLabel: winSummary.spec.shortLabel,
-          subtitle: `${winSummary.spec.label}（已观测 ${winSummary.sampleCount} tick）· 实时值来自最新 tick`,
+          subtitle: `五地层存活人口占比 + 下轨存活总数 N=${snapshot.aliveCount}（死亡不折算为向上流动）`,
           definition:
-            '结构指纹包含 8 个核心宏观量；实时 KPI 取最新已结算 tick，窗口聚合均值在下方数据表与右侧五维雷达图独立呈报，绝不混用。',
-          actions: [
-            badge(`alive ${snapshot.aliveCount}`, 'info'),
-            snapshot.aliveCount === 0 && snapshot.tick > 0
-              ? badge('全死亡：不可用于结构判异', 'danger')
-              : badge(
-                  snapshot.endReason === null ? snapshot.status : snapshot.endReason,
-                  snapshot.status === 'failed' ? 'danger' : 'muted',
-                ),
-          ],
+            'P[c] = aliveInClass[c] / aliveTotal，分母仅含存活个体；颜色、岩性纹理与几何符号三通道编码。',
         },
       ),
     ]),
     h('div', { class: 'span-4' }, [
-      chartFrame('五维窗口均值指纹', [fingerprintRadar(winSummary)], {
+      chartFrame('五维窗口均值指纹', [fingerprintRangeStrip(winSummary)], {
+        lead: true,
         windowLabel: winSummary.spec.shortLabel,
-        subtitle: '窗口内存活日算术均值（未校准描述）',
+        subtitle: '圆点为窗口存活日均值，灰带为观测极差（未校准描述）',
         definition:
-          '在所选观察窗（w1/w2/w3 或全周期）内对存活日取算术均值，映射至 Gini、Top10、Mup、Open O、Seg S 五轴。',
+          '以水平点与极差条替代易误导面积的雷达多边形，在所选窗口内展示 Gini、Top10、Mup、Open O、Seg S 的均值与范围。',
       }),
     ]),
-    h('div', { class: 'span-6' }, [
-      chartFrame('阶级结构堆叠', [classChart(plotRows, classCount), classLegend()], {
-        windowLabel: winSummary.spec.shortLabel,
-        subtitle: `各阶级存活人口占比；当前存活总数 N=${snapshot.aliveCount}（死亡不折算为流动）`,
-        definition: 'P[c] = aliveInClass[c] / aliveTotal，分母仅含存活个体。',
-      }),
-    ]),
+
+    // 3. 第三层小多图网格（共享同步悬停十字线）
     h('div', { class: 'span-6' }, [
       chartFrame(
         '财富与不平等',
@@ -178,10 +240,10 @@ export function renderOverview(root: HTMLElement, app: StratifyApp): void {
               wealthChart(plotRows, app.wealthLogScale, ghostRows),
               legend(
                 app.wealthLogScale
-                  ? [['log10(中位数财富+1)', 'var(--gold)']]
+                  ? [['log10(中位数财富+1)', 'var(--c4)']]
                   : [
-                      ['Gini', 'var(--class-4-color)'],
-                      ['Top10% 份额', 'var(--class-3-color)'],
+                      ['Gini', 'var(--c4)'],
+                      ['Top10% 份额', 'var(--c3)'],
                     ],
               ),
             ]),
@@ -199,16 +261,49 @@ export function renderOverview(root: HTMLElement, app: StratifyApp): void {
           definition:
             '基尼系数 G 与前 10% 财富占比基于存活个体当前 Value 计算；虚线为对照基准幽灵轨迹。',
           actions: [
-            h('button', {
-              class: `btn btn-sm ${app.wealthLogScale ? 'btn-primary' : 'btn-ghost'}`.trim(),
-              type: 'button',
-              text: app.wealthLogScale ? 'log10 中位数' : 'Gini / Top10%',
-              onClick: () => {
-                app.wealthLogScale = !app.wealthLogScale;
-                app.render();
-              },
-            }),
+            h('div', { class: 'segmented', role: 'group', ariaLabel: '财富图纵轴模式' }, [
+              h('button', {
+                type: 'button',
+                ariaPressed: String(!app.wealthLogScale),
+                text: 'Gini / Top10%',
+                onClick: () => {
+                  if (!app.wealthLogScale) return;
+                  app.wealthLogScale = false;
+                  app.render();
+                },
+              }),
+              h('button', {
+                type: 'button',
+                ariaPressed: String(app.wealthLogScale),
+                text: 'log10 中位数',
+                onClick: () => {
+                  if (app.wealthLogScale) return;
+                  app.wealthLogScale = true;
+                  app.render();
+                },
+              }),
+            ]),
           ],
+        },
+      ),
+    ]),
+    h('div', { class: 'span-6' }, [
+      chartFrame(
+        '开放度与动态机会 E',
+        [
+          opennessChart(plotRows, classCount, ghostRows),
+          legend([
+            ['O (制度开放度)', 'var(--ink-1)'],
+            ...Array.from(
+              { length: classCount },
+              (_, c) => [`E[C${c}]`, CLASS_COLORS[c] ?? 'var(--c0)'] as const,
+            ),
+          ]),
+        ],
+        {
+          windowLabel: winSummary.spec.shortLabel,
+          subtitle: '实线 O 为制度开放度慢变量；虚线为五阶层动态环境系数 E[c]',
+          definition: 'O 随制度慢变量更新；E[c] 决定各阶层每日产出基准与跨越门槛参考。',
         },
       ),
     ]),
@@ -218,8 +313,8 @@ export function renderOverview(root: HTMLElement, app: StratifyApp): void {
         [
           mobilityChart(plotRows, ghostRows),
           legend([
-            ['Mup (上升参与率)', 'var(--action-ascend)'],
-            ['Mdown (下降参与率)', 'var(--action-descend)'],
+            ['Mup (上升参与率)', 'var(--c2)'],
+            ['Mdown (下降参与率)', 'var(--now-ink)'],
           ]),
         ],
         {
@@ -235,8 +330,8 @@ export function renderOverview(root: HTMLElement, app: StratifyApp): void {
         [
           networkChart(snapshot, plotRows, ghostRows),
           legend([
-            ['跨层边占比', 'var(--class-2-color)'],
-            ['调整后隔离度 S', 'var(--class-3-color)'],
+            ['跨层边占比', 'var(--c1)'],
+            ['调整后隔离度 S', 'var(--c3)'],
           ]),
         ],
         {
@@ -247,89 +342,132 @@ export function renderOverview(root: HTMLElement, app: StratifyApp): void {
         },
       ),
     ]),
+    h('div', { class: 'span-4' }, [flowMatrixCard(snapshot)]),
     h('div', { class: 'span-4' }, [
       chartFrame(
-        '开放度与动态机会 E',
-        [
-          opennessChart(plotRows, classCount, ghostRows),
-          legend([
-            ['O (制度开放度)', 'var(--accent)'],
-            ...Array.from(
-              { length: classCount },
-              (_, c) => [`E[C${c}]`, CLASS_COLORS[c] ?? 'var(--accent)'] as const,
-            ),
-          ]),
-        ],
-        {
-          windowLabel: winSummary.spec.shortLabel,
-          subtitle: '实线 O 为制度开放度慢变量；虚线为五阶层动态环境系数 E[c]',
-          definition: 'O 随制度慢变量更新；E[c] 决定各阶层每日产出基准与跨越门槛参考。',
-        },
-      ),
-    ]),
-    h('div', { class: 'span-4' }, [
-      card(
         '竞争与净损耗',
         [
           competitionChart(plotRows),
           legend([
-            ['败者损失 (loss)', 'var(--action-descend)'],
-            ['胜者获得 (gain)', 'var(--action-ascend)'],
+            ['败者损失 (loss)', 'var(--now-ink)'],
+            ['胜者获得 (gain)', 'var(--c2)'],
           ]),
           competitionDirectionTable(snapshot),
         ],
         {
-          subtitle: '单 tick 竞争损失/获得及按原发起方向分组统计',
+          subtitle: '单 tick 竞争损失/获得与原发起方向统计',
         },
       ),
     ]),
     h('div', { class: 'span-4' }, [
-      card('寿命与按阶级死亡', [deathChart(snapshot, app)], {
-        subtitle: '累计离世趋势、各阶层终态死亡与存活剩余寿命直方图',
-      }),
-    ]),
-    h('div', { class: 'span-4' }, [
-      chartFrame('窗口阶级转移矩阵', [flowMatrix(snapshot)], {
-        subtitle: `最近 ${snapshot.config?.metrics.flowWindowDays ?? 365} 日窗口计数（行=来源层，列=目标层）`,
+      chartFrame('寿命与按阶级死亡', [deathChart(snapshot, app)], {
+        subtitle: '累计离世、按地层死亡与存活剩余寿命直方图',
       }),
     ]),
     h('div', { class: 'span-4' }, [phasePortraitCard(plotRows, ghostRows)]),
     h('div', { class: 'span-4' }, [
       chartFrame('行动分布与决策遥测', [decisionChart(snapshot)], {
-        subtitle: '最近 500 条个体决策统计；离线策略不伪造模型 Token 成本',
+        subtitle: '最近 500 条决策统计；离线策略不伪造模型 Token 成本',
       }),
     ]),
-    h('div', { class: 'span-12' }, [
+    h('div', { class: 'span-8' }, [
       chartFrame('实时审计事件流（最近有界 500 条）', [eventList(snapshot, app)], {
-        subtitle: '点击带个体编号的事件可直接选中对应个体；完整日志请通过 Bundle 导出保存',
+        subtitle: '点击带个体编号的事件可直达检查器；完整日志通过 Bundle 导出',
       }),
     ]),
   );
 }
 
-function kpiGrid(snapshot: ControllerSnapshot): HTMLElement {
+function unifiedEmptyStage(app: StratifyApp): HTMLElement {
+  const ghost = svgEl('svg', {
+    viewBox: '0 0 220 68',
+    class: 'empty-strata-svg',
+    'aria-hidden': 'true',
+  });
+  for (let c = 0; c < 5; c += 1) {
+    const y = 2 + (4 - c) * 13;
+    ghost.append(
+      svgEl('rect', {
+        x: 0,
+        y,
+        width: 220,
+        height: 13,
+        fill: `var(--c${c})`,
+        'fill-opacity': 0.14,
+      }),
+      svgEl('rect', {
+        x: 0,
+        y,
+        width: 220,
+        height: 13,
+        fill: stratumPatternUrl(c),
+      }),
+    );
+  }
+  ghost.append(
+    svgEl('line', {
+      x1: 2,
+      x2: 2,
+      y1: 0,
+      y2: 68,
+      stroke: 'var(--now)',
+      'stroke-width': 2.5,
+    }),
+  );
+
+  return h('section', { class: 'strata-empty-stage span-12' }, [
+    ghost,
+    h('div', { class: 'strata-empty-copy' }, [
+      h('strong', { text: '尚未结算任何 tick' }),
+      h('p', {}, [
+        '按 ',
+        h('kbd', { text: 'Space' }),
+        ' 运行，或 ',
+        h('kbd', { text: 'N' }),
+        ' 单步推进；阶级地层、财富分布、流动与网络曲线将在同一时间轴上同步沉积。',
+      ]),
+      h('div', { class: 'actions-row', style: 'margin-top:10px' }, [
+        h('button', {
+          class: 'btn btn-primary btn-sm',
+          type: 'button',
+          text: '开始运行',
+          onClick: () => app.start('testbench'),
+        }),
+        h('button', {
+          class: 'btn btn-sm',
+          type: 'button',
+          text: '单步 +1',
+          onClick: () => app.step(),
+        }),
+      ]),
+    ]),
+  ]);
+}
+
+function fingerprintStrip(snapshot: ControllerSnapshot): HTMLElement {
   const kpis = buildKpis(snapshot);
-  const grid = h('div', { class: 'kpi-grid' });
+  const strip = h('div', { class: 'fingerprint-bar' });
   for (const kpi of kpis) {
-    grid.append(
-      h('div', { class: 'kpi', title: kpi.definition }, [
-        h('div', { class: 'kpi-label' }, [
+    const isNa = kpi.value === '—';
+    strip.append(
+      h('div', { class: `fp-cell ${isNa ? 'is-na' : ''}`.trim(), title: kpi.definition }, [
+        h('div', { class: 'fp-head' }, [
           h('span', { text: kpi.label }),
-          h('span', { class: 'mono kpi-symbol', text: kpi.symbol }),
+          h('code', { class: 'mono', text: kpi.symbol }),
         ]),
-        h('div', { class: 'kpi-value', text: kpi.value }),
-        h('div', { class: 'kpi-unit', text: kpi.unit }),
+        h('div', { class: 'fp-val mono', text: kpi.value }),
+        h('div', { class: 'fp-unit', text: kpi.unit }),
       ]),
     );
   }
-  return grid;
+  return strip;
 }
 
 function windowSummaryTable(win: WindowAggregate): HTMLElement {
   if (win.sampleCount === 0) {
     return h('p', {
       class: 'muted',
-      style: 'margin-top:10px',
+      style: 'margin-top:10px;font-size:12px',
       text: '当前运行尚未推进至所选评估窗口区间。',
     });
   }
@@ -364,35 +502,85 @@ function windowSummaryTable(win: WindowAggregate): HTMLElement {
   ]);
 }
 
-function fingerprintRadar(win: WindowAggregate): HTMLElement {
-  if (win.sampleCount === 0) {
-    return h('div', {}, [emptyChart('该窗口尚无已结算样本', { width: 270, height: 210 })]);
+function minMaxOf(
+  rows: readonly TickStats[],
+  pick: (r: TickStats) => number,
+): readonly [number | null, number | null] {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const r of rows) {
+    if (r.aliveCount <= 0) continue;
+    const v = pick(r);
+    if (!Number.isFinite(v)) continue;
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
   }
-  const sNorm = win.meanSegregation === null ? 0.5 : (win.meanSegregation + 1) * 0.5;
-  return h('div', {}, [
-    renderRadarChart(
-      [
-        { label: 'Gini', normalized: win.meanGini ?? 0, display: formatNumber(win.meanGini, 2) },
-        {
-          label: 'Top10',
-          normalized: win.meanTop10 ?? 0,
-          display: formatPercent(win.meanTop10, 0),
-        },
-        {
-          label: 'Mup',
-          normalized: Math.min(1, (win.meanMUp ?? 0) * 2),
-          display: formatNumber(win.meanMUp, 2),
-        },
-        {
-          label: 'Open O',
-          normalized: win.meanOpenness ?? 0,
-          display: formatNumber(win.meanOpenness, 2),
-        },
-        { label: 'Seg S', normalized: sNorm, display: formatNumber(win.meanSegregation, 2) },
-      ],
-      { width: 270, height: 215, title: '五维窗口结构指纹' },
-    ),
-  ]);
+  return Number.isFinite(lo) && Number.isFinite(hi) ? [lo, hi] : [null, null];
+}
+
+function fingerprintRangeStrip(win: WindowAggregate): HTMLElement {
+  if (win.sampleCount === 0) {
+    return h('div', {}, [emptyChart('该窗口尚无已结算样本', { width: 320, height: 220 })]);
+  }
+  const [gMin, gMax] = minMaxOf(win.rows, (r) => r.gini);
+  const [tMin, tMax] = minMaxOf(win.rows, (r) => r.topWealthShare);
+  const [mMin, mMax] = minMaxOf(win.rows, (r) => r.mUp);
+  const [oMin, oMax] = minMaxOf(win.rows, (r) => r.openness);
+  const [sMin, sMax] = minMaxOf(win.rows, (r) => r.segregation);
+
+  const items: readonly RangeStripItem[] = [
+    {
+      label: '财富基尼',
+      symbol: 'G',
+      domainMin: 0,
+      domainMax: 1,
+      mean: win.meanGini,
+      observedMin: gMin,
+      observedMax: gMax,
+      display: formatNumber(win.meanGini, 3),
+    },
+    {
+      label: '前10%占比',
+      symbol: 'Top10',
+      domainMin: 0,
+      domainMax: 1,
+      mean: win.meanTop10,
+      observedMin: tMin,
+      observedMax: tMax,
+      display: formatPercent(win.meanTop10, 1),
+    },
+    {
+      label: '上升参与',
+      symbol: 'Mup',
+      domainMin: 0,
+      domainMax: 1,
+      mean: win.meanMUp,
+      observedMin: mMin,
+      observedMax: mMax,
+      display: formatNumber(win.meanMUp, 3),
+    },
+    {
+      label: '制度开放',
+      symbol: 'O',
+      domainMin: 0,
+      domainMax: 1,
+      mean: win.meanOpenness,
+      observedMin: oMin,
+      observedMax: oMax,
+      display: formatNumber(win.meanOpenness, 3),
+    },
+    {
+      label: '网络隔离',
+      symbol: 'S',
+      domainMin: -1,
+      domainMax: 1,
+      mean: win.meanSegregation,
+      observedMin: sMin,
+      observedMax: sMax,
+      display: formatNumber(win.meanSegregation, 3),
+    },
+  ];
+  return h('div', {}, [renderRangeStripChart(items, { width: 340, title: '五维窗口结构指纹' })]);
 }
 
 export interface ClassStackRow {
@@ -403,9 +591,6 @@ export interface ClassStackRow {
 
 /**
  * 阶级堆叠图的每一层上边界：同一 tick 内累加 class 0..i 的存活占比。
- *
- * 累加必须按 tick 独立进行；不能把 running 跨 tick 延续，否则曲线会随
- * 时间单调上升并远超 [0,1]，在图表里冲出画布。
  */
 export function buildClassStack(rows: readonly ClassStackRow[], classCount: number): Series[] {
   if (rows.length === 0) return [];
@@ -421,7 +606,7 @@ export function buildClassStack(rows: readonly ClassStackRow[], classCount: numb
     }
     series.push({
       label: `Class ${classIndex}`,
-      color: CLASS_COLORS[classIndex] ?? 'var(--accent)',
+      color: CLASS_COLORS[classIndex] ?? 'var(--c0)',
       points: rows.map((row, rowIndex) => ({
         x: row.tick + 1,
         y: Math.min(1, Math.max(0, cumulative[rowIndex] ?? 0)),
@@ -434,6 +619,7 @@ export function buildClassStack(rows: readonly ClassStackRow[], classCount: numb
 function classChart(rows: readonly TickStats[], classCount: number): SVGSVGElement {
   if (rows.length === 0) return emptyChart('尚无该窗口 tick 数据', { title: '阶级结构堆叠' });
   return renderStackedArea(buildClassStack(rows, classCount), {
+    width: 620,
     height: 215,
     yMin: 0,
     yMax: 1,
@@ -441,6 +627,31 @@ function classChart(rows: readonly TickStats[], classCount: number): SVGSVGEleme
     yLabel: '存活人口占比',
     title: '阶级结构堆叠',
   });
+}
+
+function aliveTrackChart(rows: readonly TickStats[]): SVGSVGElement | null {
+  if (rows.length === 0) return null;
+  let maxAlive = 1;
+  for (const r of rows) {
+    if (r.aliveCount > maxAlive) maxAlive = r.aliveCount;
+  }
+  return renderLineChart(
+    [
+      {
+        label: '存活 N',
+        color: 'var(--ink-1)',
+        points: rows.map((row) => ({ x: row.tick + 1, y: row.aliveCount })),
+      },
+    ],
+    {
+      width: 620,
+      height: 76,
+      yMin: 0,
+      yMax: maxAlive,
+      yLabel: '存活总数 N',
+      title: '存活总人口趋势',
+    },
+  );
 }
 
 function sliceZoomRange(
@@ -479,7 +690,7 @@ function wealthChart(
   if (logMedianMode) {
     const logSeries: Series = {
       label: 'log10(median+1)',
-      color: 'var(--gold)',
+      color: 'var(--c4)',
       points: rows.map((row) => ({
         x: row.tick + 1,
         y: Math.log10(Math.max(0, row.medianValue) + 1),
@@ -491,7 +702,7 @@ function wealthChart(
         : [
             {
               label: '对照 log10',
-              color: 'var(--gold)',
+              color: 'var(--c4)',
               points: ghostRows.map((row) => ({
                 x: row.tick + 1,
                 y: Math.log10(Math.max(0, row.medianValue) + 1),
@@ -499,7 +710,7 @@ function wealthChart(
             },
           ];
     return renderLineChart([logSeries], {
-      height: 215,
+      height: 195,
       yMin: 0,
       xLabel: 'tick',
       yLabel: 'log10(V+1)',
@@ -509,12 +720,12 @@ function wealthChart(
   }
   const gini: Series = {
     label: 'Gini',
-    color: 'var(--class-4-color)',
+    color: 'var(--c4)',
     points: rows.map((row) => ({ x: row.tick + 1, y: row.gini })),
   };
   const top10: Series = {
     label: 'Top10%',
-    color: 'var(--class-3-color)',
+    color: 'var(--c3)',
     points: rows.map((row) => ({ x: row.tick + 1, y: row.topWealthShare })),
     dashed: true,
   };
@@ -524,12 +735,12 @@ function wealthChart(
       : [
           {
             label: '对照 Gini',
-            color: 'var(--class-4-color)',
+            color: 'var(--c4)',
             points: ghostRows.map((row) => ({ x: row.tick + 1, y: row.gini })),
           },
         ];
   return renderLineChart([gini, top10], {
-    height: 215,
+    height: 195,
     yMin: 0,
     yMax: 1,
     xLabel: 'tick',
@@ -550,12 +761,12 @@ function mobilityChart(
       : [
           {
             label: '对照 Mup',
-            color: 'var(--action-ascend)',
+            color: 'var(--c2)',
             points: ghostRows.map((row) => ({ x: row.tick + 1, y: row.mUp })),
           },
           {
             label: '对照 Mdown',
-            color: 'var(--action-descend)',
+            color: 'var(--now-ink)',
             points: ghostRows.map((row) => ({ x: row.tick + 1, y: row.mDown })),
           },
         ];
@@ -563,12 +774,12 @@ function mobilityChart(
     [
       {
         label: 'Mup',
-        color: 'var(--action-ascend)',
+        color: 'var(--c2)',
         points: rows.map((row) => ({ x: row.tick + 1, y: row.mUp })),
       },
       {
         label: 'Mdown',
-        color: 'var(--action-descend)',
+        color: 'var(--now-ink)',
         points: rows.map((row) => ({ x: row.tick + 1, y: row.mDown })),
         dashed: true,
       },
@@ -602,7 +813,7 @@ function networkChart(
       : [
           {
             label: '对照 S',
-            color: 'var(--class-3-color)',
+            color: 'var(--c3)',
             points: ghostRows.map((row) => ({ x: row.tick + 1, y: row.segregation })),
           },
         ];
@@ -610,12 +821,12 @@ function networkChart(
     [
       {
         label: 'crossShare',
-        color: 'var(--class-2-color)',
+        color: 'var(--c1)',
         points: rows.map((row) => ({ x: row.tick + 1, y: row.crossClassEdgeShare })),
       },
       {
         label: 'S',
-        color: 'var(--class-3-color)',
+        color: 'var(--c3)',
         points: rows.map((row) => ({ x: row.tick + 1, y: row.segregation })),
         dashed: true,
       },
@@ -637,11 +848,11 @@ function opennessChart(
   classCount: number,
   ghostRows: readonly TickStats[] = [],
 ): SVGSVGElement {
-  if (rows.length === 0) return emptyChart('尚无该窗口 tick 数据', { height: 185 });
+  if (rows.length === 0) return emptyChart('尚无该窗口 tick 数据', { height: 195 });
   const series: Series[] = [
     {
       label: 'O',
-      color: 'var(--accent)',
+      color: 'var(--ink-1)',
       points: rows.map((row) => ({ x: row.tick + 1, y: row.openness })),
     },
   ];
@@ -654,7 +865,7 @@ function opennessChart(
     });
     series.push({
       label: `E[${classIndex}]`,
-      color: CLASS_COLORS[classIndex] ?? 'var(--accent)',
+      color: CLASS_COLORS[classIndex] ?? 'var(--c0)',
       points: pts,
       dashed: true,
     });
@@ -665,12 +876,12 @@ function opennessChart(
       : [
           {
             label: '对照 O',
-            color: 'var(--accent)',
+            color: 'var(--ink-1)',
             points: ghostRows.map((row) => ({ x: row.tick + 1, y: row.openness })),
           },
         ];
   return renderLineChart(series, {
-    height: 185,
+    height: 195,
     yMin: 0,
     yMax: Math.max(1, maxE),
     xLabel: 'tick',
@@ -686,34 +897,54 @@ function legend(items: readonly (readonly [string, string])[]): HTMLElement {
     'div',
     { class: 'legend' },
     items.map(([label, color]) =>
-      h('span', {}, [h('span', { class: 'legend-swatch', style: `background:${color}` }), label]),
+      h('span', { class: 'legend-item' }, [
+        h('span', { class: 'legend-swatch', style: `background:${color}` }),
+        h('span', { text: label }),
+      ]),
     ),
   );
 }
 
 function classLegend(): HTMLElement {
-  return legend(
-    CLASS_COLORS.map(
-      (color, index) => [`${CLASS_SYMBOLS[index] ?? '•'} Class ${index}`, color] as const,
-    ),
+  return h(
+    'div',
+    { class: 'legend' },
+    [0, 1, 2, 3, 4].map((c) => {
+      const sw = svgEl('svg', {
+        viewBox: '0 0 14 10',
+        width: 14,
+        height: 10,
+        class: 'legend-lith-swatch',
+        'aria-hidden': 'true',
+      });
+      sw.append(
+        svgEl('rect', { width: 14, height: 10, fill: `var(--c${c})`, 'fill-opacity': 0.78 }),
+        svgEl('rect', { width: 14, height: 10, fill: stratumPatternUrl(c) }),
+      );
+      return h('span', { class: 'legend-item' }, [
+        classGlyph(c, 11),
+        sw,
+        h('span', { text: classStratumLabel(c) }),
+      ]);
+    }),
   );
 }
 
 function competitionChart(rows: readonly TickStats[]): SVGSVGElement {
-  if (rows.length === 0) return emptyChart('尚无该窗口 tick 数据', { height: 185 });
+  if (rows.length === 0) return emptyChart('尚无该窗口 tick 数据', { height: 170 });
   const loss: Series = {
     label: 'loss',
-    color: 'var(--action-descend)',
+    color: 'var(--now-ink)',
     points: rows.map((row) => ({ x: row.tick + 1, y: row.competitionLoss })),
   };
   const gain: Series = {
     label: 'gain',
-    color: 'var(--action-ascend)',
+    color: 'var(--c2)',
     points: rows.map((row) => ({ x: row.tick + 1, y: row.competitionGain })),
     dashed: true,
   };
   return renderLineChart([loss, gain], {
-    height: 185,
+    height: 170,
     yMin: 0,
     xLabel: 'tick',
     yLabel: 'Value',
@@ -739,7 +970,6 @@ function competitionDirectionTable(snapshot: ControllerSnapshot): HTMLElement {
 function deathChart(snapshot: ControllerSnapshot, app: StratifyApp): HTMLElement {
   if (snapshot.stats.length === 0) return h('div', {}, [emptyChart('尚无 tick 数据')]);
   const sampled = sampleRows(snapshot.stats, PRE_SAMPLE_LIMIT);
-  // 用全量序列累加精确死亡数后按采样 tick 提取，保证曲线单调准确且点数有界
   const cumAtTick = new Map<number, number>();
   let cumulative = 0;
   for (const row of snapshot.stats) {
@@ -761,10 +991,13 @@ function deathChart(snapshot: ControllerSnapshot, app: StratifyApp): HTMLElement
       }
     }
   }
-  const lifeBins = remainingLifeBins(state);
+  const lifeBins = remainingLifeBins(state).map((bin, idx) => ({
+    ...bin,
+    color: CLASS_COLORS[idx % CLASS_COLORS.length] ?? 'var(--c0)',
+  }));
   return h('div', {}, [
-    renderLineChart([{ label: 'deaths', color: 'var(--class-0-color)', points }], {
-      height: 115,
+    renderLineChart([{ label: 'deaths', color: 'var(--c0)', points }], {
+      height: 105,
       yMin: 0,
       xLabel: 'tick',
       yLabel: '人',
@@ -774,11 +1007,11 @@ function deathChart(snapshot: ControllerSnapshot, app: StratifyApp): HTMLElement
       deathsByClass.map((value, index) => ({
         label: `C${index}`,
         value,
-        color: CLASS_COLORS[index] ?? 'var(--accent)',
+        color: CLASS_COLORS[index] ?? 'var(--c0)',
       })),
-      { height: 95, title: '按阶级死亡' },
+      { height: 92, title: '按阶级死亡' },
     ),
-    renderBarChart(lifeBins, { height: 95, title: '存活个体剩余寿命直方图' }),
+    renderBarChart(lifeBins, { height: 92, title: '存活个体剩余寿命直方图' }),
   ]);
 }
 
@@ -791,11 +1024,11 @@ function phasePortraitCard(
   const toggleBtn = h('button', {
     class: 'btn btn-sm btn-ghost',
     type: 'button',
-    text: '纵轴: S / 切至 Gini',
+    title: '点击切换纵轴：隔离度 S / 基尼系数 G',
+    text: '纵轴: S',
     onClick: () => {
       yAxis = yAxis === 'segregation' ? 'gini' : 'segregation';
-      toggleBtn.textContent =
-        yAxis === 'segregation' ? '纵轴: S / 切至 Gini' : '纵轴: Gini / 切至 S';
+      toggleBtn.textContent = yAxis === 'segregation' ? '纵轴: S' : '纵轴: G';
       renderBody();
     },
   });
@@ -804,28 +1037,32 @@ function phasePortraitCard(
   };
   renderBody();
   return chartFrame('体制相空间轨迹 (O × S/G)', [body], {
-    subtitle: '开放度 O 与隔离度 S（或基尼 G）的动力学吸引域轨迹；虚圈为 D1 参考质心',
+    subtitle: '开放度 O 与隔离度 S（或基尼 G）轨迹；虚圈为 D1 参考质心',
     definition:
-      '横轴为制度开放度 O，纵轴为隔离度 S 或基尼 G；空心圆为起点，实心圆为当前状态；D1 参考质心仅限 rules-v16 / N=200 / mock 口径。',
+      '横轴为制度开放度 O，纵轴为隔离度 S 或基尼 G；空心圆为起点，勘探橙实心圆为当前状态。',
     actions: [toggleBtn],
   });
 }
 
-function flowMatrix(snapshot: ControllerSnapshot): HTMLElement {
+function flowMatrixCard(snapshot: ControllerSnapshot): HTMLElement {
+  const windowLabel = `${snapshot.config?.metrics.flowWindowDays ?? 365}d`;
   const latest = snapshot.latestStats;
   if (latest === null || latest.flowMatrix.length === 0) {
-    return h('div', {}, [emptyChart('窗口内尚无阶级转移', { height: 240 })]);
+    return chartFrame('窗口阶级转移矩阵', [emptyChart('窗口内尚无阶级转移', { height: 220 })], {
+      windowLabel,
+      subtitle: '行 = 来源层，列 = 目标层',
+    });
   }
   const labels = latest.flowMatrix.map((_, index) => `C${index}`);
   let showMatrix = false;
-  const host = h('div', {});
   const toggleBtn = h('button', {
     class: 'btn btn-sm btn-ghost',
     type: 'button',
-    text: '切换 5×5 矩阵',
+    title: '在流带图与 5×5 频次矩阵间切换',
+    text: '5×5 矩阵',
     onClick: () => {
       showMatrix = !showMatrix;
-      toggleBtn.textContent = showMatrix ? '切换流带图' : '切换 5×5 矩阵';
+      toggleBtn.textContent = showMatrix ? '流带图' : '5×5 矩阵';
       renderBody();
     },
   });
@@ -833,18 +1070,16 @@ function flowMatrix(snapshot: ControllerSnapshot): HTMLElement {
   const renderBody = (): void => {
     body.replaceChildren(
       showMatrix
-        ? renderHeatmap(latest.flowMatrix, labels, labels, { height: 220, title: '阶级转移矩阵' })
-        : renderFlowRibbon(latest.flowMatrix, labels, { height: 210, title: '阶层流动流带图' }),
+        ? renderHeatmap(latest.flowMatrix, labels, labels, { height: 215, title: '阶级转移矩阵' })
+        : renderFlowRibbon(latest.flowMatrix, labels, { height: 215, title: '阶层流动流带图' }),
     );
   };
   renderBody();
-  host.append(
-    h('div', { class: 'actions-row', style: 'justify-content:flex-end;margin-bottom:4px' }, [
-      toggleBtn,
-    ]),
-    body,
-  );
-  return host;
+  return chartFrame('窗口阶级转移矩阵', [body], {
+    windowLabel,
+    subtitle: '行 = 来源层，列 = 目标层',
+    actions: [toggleBtn],
+  });
 }
 
 function decisionChart(snapshot: ControllerSnapshot): HTMLElement {
@@ -869,16 +1104,12 @@ function decisionChart(snapshot: ControllerSnapshot): HTMLElement {
   return h('div', {}, [
     renderBarChart(
       [
-        {
-          label: 'accumulate',
-          value: counts['accumulate'] ?? 0,
-          color: 'var(--action-accumulate)',
-        },
-        { label: 'ascend', value: counts['ascend'] ?? 0, color: 'var(--action-ascend)' },
-        { label: 'descend', value: counts['descend'] ?? 0, color: 'var(--action-descend)' },
-        { label: 'compete', value: counts['compete'] ?? 0, color: 'var(--action-compete)' },
+        { label: 'accumulate', value: counts['accumulate'] ?? 0, color: 'var(--c0)' },
+        { label: 'ascend', value: counts['ascend'] ?? 0, color: 'var(--c2)' },
+        { label: 'descend', value: counts['descend'] ?? 0, color: 'var(--now-ink)' },
+        { label: 'compete', value: counts['compete'] ?? 0, color: 'var(--c3)' },
       ],
-      { height: 155, yLabel: '决策数', title: '行动分布' },
+      { height: 150, yLabel: '决策数', title: '行动分布' },
     ),
     h('div', { class: 'actions-row', style: 'margin:6px 0' }, [
       badge(`样本 ${recentSlice.length} 条`, 'muted'),
@@ -899,26 +1130,40 @@ function decisionChart(snapshot: ControllerSnapshot): HTMLElement {
 }
 
 function eventList(snapshot: ControllerSnapshot, app: StratifyApp): HTMLElement {
-  const filterButtons = h('div', { class: 'actions-row', style: 'margin-bottom:8px' }, [
-    ...(['all', 'mobility', 'compete', 'death'] as const).map((kind) =>
-      h('button', {
-        class: `btn btn-sm ${app.eventFilter === kind ? 'btn-primary' : 'btn-ghost'}`.trim(),
-        type: 'button',
-        text:
-          kind === 'all'
-            ? '全部事件'
-            : kind === 'mobility'
-              ? '▲▼ 升降阶'
-              : kind === 'compete'
-                ? '⚡ 竞争博弈'
-                : '◌ 死亡与失效',
-        onClick: () => {
-          app.eventFilter = kind;
-          app.render();
+  const filterButtons = h(
+    'div',
+    { class: 'segmented', role: 'group', ariaLabel: '事件筛选', style: 'margin-bottom:8px' },
+    (['all', 'mobility', 'compete', 'death'] as const).map((kind) => {
+      const iconNode =
+        kind === 'mobility'
+          ? directionGlyph('both', 10)
+          : kind === 'compete'
+            ? icon('crosshair', 11)
+            : kind === 'death'
+              ? icon('x', 11)
+              : null;
+      const label =
+        kind === 'all'
+          ? '全部事件'
+          : kind === 'mobility'
+            ? '升降阶'
+            : kind === 'compete'
+              ? '竞争博弈'
+              : '死亡与失效';
+      return h(
+        'button',
+        {
+          type: 'button',
+          ariaPressed: String(app.eventFilter === kind),
+          onClick: () => {
+            app.eventFilter = kind;
+            app.render();
+          },
         },
-      }),
-    ),
-  ]);
+        [iconNode, h('span', { text: label })],
+      );
+    }),
+  );
 
   const filteredEvents =
     app.eventFilter === 'all'
@@ -937,7 +1182,7 @@ function eventList(snapshot: ControllerSnapshot, app: StratifyApp): HTMLElement 
   if (events.length === 0) {
     return h('div', {}, [
       filterButtons,
-      h('p', { class: 'muted', text: '当前筛选条件下尚无事件。' }),
+      h('p', { class: 'muted', style: 'font-size:12px', text: '当前筛选条件下尚无事件。' }),
     ]);
   }
   const list = h('ul', { class: 'event-list' });
@@ -947,7 +1192,7 @@ function eventList(snapshot: ControllerSnapshot, app: StratifyApp): HTMLElement 
       h(
         'li',
         {
-          style: matchAgent !== null ? 'cursor:pointer' : '',
+          class: matchAgent !== null ? 'is-clickable' : '',
           title: matchAgent !== null ? `点击在检查器查看 ${matchAgent}` : '',
           onClick: () => {
             if (matchAgent !== null) {

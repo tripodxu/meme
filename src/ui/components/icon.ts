@@ -37,7 +37,9 @@ export type IconName =
   | 'lock'
   | 'help-circle'
   | 'table'
-  | 'sidebar';
+  | 'sidebar'
+  | 'film'
+  | 'crosshair';
 
 const ICON_PATHS: Record<IconName, readonly string[]> = {
   play: ['M6 4l11 6-11 6V4z'],
@@ -109,6 +111,16 @@ const ICON_PATHS: Record<IconName, readonly string[]> = {
   ],
   table: ['M3 5h14v10H3z', 'M3 9h14', 'M8 5v10'],
   sidebar: ['M3 4h14v12H3z', 'M12 4v12'],
+  film: [
+    'M3 4h14v12H3z',
+    'M6.5 4v12',
+    'M13.5 4v12',
+    'M3 8h3.5',
+    'M3 12h3.5',
+    'M13.5 8H17',
+    'M13.5 12H17',
+  ],
+  crosshair: ['M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14z', 'M10 1v3', 'M10 16v3', 'M1 10h3', 'M16 10h3'],
 };
 
 export function icon(name: IconName, size = 14): SVGSVGElement {

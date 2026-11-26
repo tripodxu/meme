@@ -10,7 +10,10 @@ import {
 import { agentIndexFromId, type AgentState } from '../../core/model/agent.js';
 import type { SimState } from '../../core/model/state.js';
 import { formatNumber, formatPercent, needOf } from '../../app/view-model.js';
-import { classSymbol, classTitle, h } from '../dom.js';
+import { classStratumLabel, h } from '../dom.js';
+import { classGlyph, drawCanvasClassGlyph } from '../strata/glyph.js';
+import { createCanvasLithologyPattern, stratumMeta } from '../strata/lithology.js';
+import { resolveStrataPalette, type ResolvedStrataPalette } from '../strata/palette.js';
 import { separateLaneNodes } from './physics.js';
 
 export type ArenaLayoutMode = 'wealth' | 'network';
@@ -27,6 +30,7 @@ interface NodeSprite {
 
 interface ActionFX {
   readonly kind: 'ascend' | 'descend' | 'compete';
+  readonly targetClass: number;
   readonly fromX: number;
   readonly fromY: number;
   readonly toX: number;
@@ -35,12 +39,18 @@ interface ActionFX {
   readonly maxTtl: number;
 }
 
-const OBSIDIAN_CLASS_HEX = ['#64748b', '#38bdf8', '#2dd4bf', '#a78bfa', '#f59e0b'] as const;
-const PAPER_CLASS_HEX = ['#64748b', '#0284c7', '#0d9488', '#7c3aed', '#d97706'] as const;
-
 function goldenPhase(index: number, salt = 1): number {
   const raw = ((index + 1) * 0.6180339887498949 * salt) % 1;
   return raw < 0 ? raw + 1 : raw;
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
 }
 
 export interface LivingArenaCallbacks {
@@ -49,10 +59,11 @@ export interface LivingArenaCallbacks {
 }
 
 /**
- * 五阶层动态社会生态剧场画布引擎：
- * - 零 Math.random()，布局相位完全由确定性索引派生；
- * - 支持「财富晋升阶梯」与「社会关系星群」双视图平滑插值；
- * - 实时可视化升降阶流光、跨层竞争电弧与社交连边。
+ * 地层剖面生态场画布（Strata Cross-Section Canvas）：
+ * - 零 Math.random()，所有相位完全由确定性索引派生；
+ * - 彻底移除硬编码色值，颜色与岩性纹理从 tokens.css + lithology.ts 统一解析；
+ * - 五阶级水平地层带 + 左缘岩性纹理样带 + 对数财富轴 + 升阶虚线 + 右侧地层柱与对比楔形；
+ * - 勘探橙只属于「此刻与化身」：外环、引线与底色描边标签。
  */
 export class LivingArenaCanvas {
   readonly root: HTMLElement;
@@ -60,18 +71,22 @@ export class LivingArenaCanvas {
   private readonly tooltip: HTMLElement;
   private readonly sprites = new Map<string, NodeSprite>();
   private readonly effects: ActionFX[] = [];
+  private patternCacheTheme: string | null = null;
+  private cachedPatterns: (CanvasPattern | null)[] = [];
   private lastEventSeqKey = '';
   private layoutMode: ArenaLayoutMode = 'wealth';
   private showAllEdges = true;
   private hoveredAgentId: string | null = null;
   private previewTargetId: string | null = null;
+  private previewTargetCaption: string | null = null;
+  private focusedStratum: number | null = null;
   private state: SimState | null = null;
   private selectedAgentId: string | null = null;
   private avatarId: string | null = null;
-  private theme: 'obsidian' | 'paper' = 'obsidian';
+  private theme: 'obsidian' | 'paper' = 'paper';
   private rafId: number | null = null;
-  private width = 760;
-  private height = 430;
+  private width = 820;
+  private height = 400;
   private resizeObserver: ResizeObserver | null = null;
 
   constructor(private readonly callbacks: LivingArenaCallbacks) {
@@ -103,9 +118,20 @@ export class LivingArenaCanvas {
     return this.showAllEdges;
   }
 
-  setPreviewTarget(targetId: string | null): void {
-    if (this.previewTargetId === targetId) return;
+  setPreviewTarget(targetId: string | null, caption: string | null = null): void {
+    if (this.previewTargetId === targetId && this.previewTargetCaption === caption) return;
     this.previewTargetId = targetId;
+    this.previewTargetCaption = caption;
+    this.scheduleDraw();
+  }
+
+  getFocusedStratum(): number | null {
+    return this.focusedStratum;
+  }
+
+  setFocusedStratum(stratum: number | null): void {
+    if (this.focusedStratum === stratum) return;
+    this.focusedStratum = stratum;
     this.scheduleDraw();
   }
 
@@ -142,8 +168,11 @@ export class LivingArenaCanvas {
     this.resizeObserver = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (entry === undefined) return;
-      const nextW = Math.max(320, Math.floor(entry.contentRect.width));
-      const nextH = Math.max(340, Math.min(520, Math.floor(nextW * 0.56)));
+      const nextW = Math.max(280, Math.floor(entry.contentRect.width));
+      const nextH =
+        nextW < 440
+          ? Math.max(245, Math.min(285, Math.floor(nextW * 0.72)))
+          : Math.max(290, Math.min(410, Math.floor(nextW * 0.45)));
       if (Math.abs(nextW - this.width) > 2 || Math.abs(nextH - this.height) > 2) {
         this.width = nextW;
         this.height = nextH;
@@ -172,13 +201,19 @@ export class LivingArenaCanvas {
       }
     });
 
-    this.canvas.addEventListener('mouseleave', () => {
+    const clearHover = (): void => {
       if (this.hoveredAgentId !== null) {
         this.hoveredAgentId = null;
         this.scheduleDraw();
       }
       this.tooltip.hidden = true;
-    });
+    };
+
+    this.canvas.addEventListener('mouseleave', clearHover);
+    this.canvas.addEventListener('pointercancel', clearHover);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('blur', clearHover);
+    }
 
     this.canvas.addEventListener('click', (event: MouseEvent) => {
       const rect = this.canvas.getBoundingClientRect();
@@ -187,7 +222,19 @@ export class LivingArenaCanvas {
       const my = ((event.clientY - rect.top) / rect.height) * this.height;
       const hit = this.pickAgentAt(mx, my);
       if (hit !== null) {
+        this.focusedStratum = null;
         this.callbacks.onSelectAgent(hit);
+        this.scheduleDraw();
+        return;
+      }
+      // 点击左侧岩层标头切换整层高亮，再点一次或点空白区域清除
+      const stratumHit = this.pickStratumHeaderAt(mx, my);
+      if (stratumHit !== null) {
+        this.focusedStratum = this.focusedStratum === stratumHit ? null : stratumHit;
+        this.scheduleDraw();
+      } else if (this.focusedStratum !== null) {
+        this.focusedStratum = null;
+        this.scheduleDraw();
       }
     });
 
@@ -220,6 +267,24 @@ export class LivingArenaCanvas {
     return bestId;
   }
 
+  private pickStratumHeaderAt(mx: number, my: number): number | null {
+    if (this.state === null) return null;
+    const classCount = this.state.config.population.classCount;
+    const classAlive = new Array<number>(classCount).fill(0);
+    for (const agent of this.state.society.agents) {
+      if (agent.alive) classAlive[agent.classIndex] = (classAlive[agent.classIndex] ?? 0) + 1;
+    }
+    const geom = this.laneGeometry(classCount, classAlive);
+    if (mx > geom.plotLeft) return null;
+    for (let c = 0; c < classCount; c += 1) {
+      const lane = geom.lanes[c];
+      if (lane !== undefined && my >= lane.y0 && my <= lane.y0 + lane.h) {
+        return c;
+      }
+    }
+    return null;
+  }
+
   private renderTooltip(agentId: string, relX: number, relY: number): void {
     if (this.state === null) return;
     let agent: AgentState | undefined;
@@ -237,23 +302,26 @@ export class LivingArenaCanvas {
     const isAvatar = agent.id === this.avatarId;
     this.tooltip.replaceChildren(
       h('div', { class: 'arena-tip-head' }, [
-        h('strong', { text: `${classSymbol(agent.classIndex)} ${agent.id}` }),
+        h('span', { class: 'actions-row' }, [
+          classGlyph(agent.classIndex, 11),
+          h('strong', { class: 'mono', text: agent.id }),
+        ]),
         h('span', {
-          class: 'arena-tip-tag',
-          text: isAvatar ? '★ 我的化身' : classTitle(agent.classIndex),
+          class: isAvatar ? 'arena-tip-tag is-avatar' : 'arena-tip-tag',
+          text: isAvatar ? '你的化身' : classStratumLabel(agent.classIndex),
         }),
       ]),
       h('div', {
         class: 'arena-tip-row',
-        text: `财富 V=${formatNumber(agent.value, 2)} · 需求比 ${formatPercent(needRatio, 0)}`,
+        text: `财富 V ${formatNumber(agent.value, 2)} · 需求覆盖 ${formatPercent(needRatio, 0)}`,
       }),
       h('div', {
         class: 'arena-tip-row',
         text: `余命 ${Math.round(agent.remainingLife / 365)}年 · 邻居 ${agent.ties.length} · 单击检视 / 双击附身`,
       }),
     );
-    const left = Math.min(Math.max(8, relX + 14), Math.max(8, this.width - 245));
-    const top = Math.min(Math.max(8, relY - 12), Math.max(8, this.height - 84));
+    const left = Math.min(Math.max(8, relX + 14), Math.max(8, this.width - 250));
+    const top = Math.min(Math.max(8, relY - 12), Math.max(8, this.height - 86));
     this.tooltip.style.left = `${left}px`;
     this.tooltip.style.top = `${top}px`;
     this.tooltip.hidden = false;
@@ -263,17 +331,30 @@ export class LivingArenaCanvas {
     classCount: number,
     classAlive: readonly number[],
   ): {
-    left: number;
-    right: number;
-    top: number;
-    lanes: readonly { readonly y0: number; readonly h: number }[];
+    readonly left: number;
+    readonly swatchW: number;
+    readonly plotLeft: number;
+    readonly right: number;
+    readonly colX: number;
+    readonly colW: number;
+    readonly showColumn: boolean;
+    readonly top: number;
+    readonly axisY: number;
+    readonly lanes: readonly { readonly y0: number; readonly h: number }[];
   } {
-    const left = 88;
-    const right = this.width - 84;
-    const top = 16;
-    const usableH = this.height - 32;
+    const compactWidth = this.width < 540;
+    const left = compactWidth ? 60 : 104;
+    const swatchW = compactWidth ? 12 : 22;
+    const showColumn = this.width >= 520;
+    const colW = 24;
+    const right = showColumn ? this.width - 110 : this.width - 48;
+    const colX = right + 22;
+    const top = 8;
+    const axisY = this.height - 24;
+    const usableH = Math.max(120, axisY - top);
+
     const emptyCount = classAlive.filter((n) => n === 0).length;
-    const collapsedH = 24;
+    const collapsedH = 26;
     const activeCount = Math.max(0, classCount - emptyCount);
     const activeH =
       activeCount > 0
@@ -284,11 +365,40 @@ export class LivingArenaCanvas {
     let cursorY = top;
     for (let visualRow = 0; visualRow < classCount; visualRow += 1) {
       const c = classCount - 1 - visualRow;
-      const h = activeCount > 0 && (classAlive[c] ?? 0) === 0 ? collapsedH : activeH;
-      lanes[c] = { y0: cursorY, h };
-      cursorY += h;
+      const hVal = activeCount > 0 && (classAlive[c] ?? 0) === 0 ? collapsedH : activeH;
+      lanes[c] = { y0: cursorY, h: hVal };
+      cursorY += hVal;
     }
-    return { left, right, top, lanes };
+    return {
+      left,
+      swatchW,
+      plotLeft: left + swatchW + 6,
+      right,
+      colX,
+      colW,
+      showColumn,
+      top,
+      axisY,
+      lanes,
+    };
+  }
+
+  private computeMaxLog10(classCount: number): number {
+    if (this.state === null) return 3.6;
+    let maxLog = 2.6;
+    for (const agent of this.state.society.agents) {
+      if (!agent.alive) continue;
+      const lv = Math.log10(1 + Math.max(0, agent.value));
+      if (lv > maxLog) maxLog = lv;
+    }
+    for (let c = 0; c < classCount - 1; c += 1) {
+      const th = this.classAscendThreshold(c);
+      if (th !== null && th > 0) {
+        const lv = Math.log10(1 + th) * 1.07;
+        if (lv > maxLog) maxLog = lv;
+      }
+    }
+    return Math.max(2.6, maxLog);
   }
 
   private recomputeTargets(): void {
@@ -302,49 +412,40 @@ export class LivingArenaCanvas {
     for (const agent of agents) {
       if (agent.alive) classAlive[agent.classIndex] = (classAlive[agent.classIndex] ?? 0) + 1;
     }
-    const { left, right, lanes } = this.laneGeometry(classCount, classAlive);
-    const innerW = Math.max(60, right - left - 24);
-
-    // 计算最大 log(1+value) 以便财富轴平滑映射
-    let maxLogVal = 4;
-    for (const agent of agents) {
-      if (!agent.alive) continue;
-      const lv = Math.log1p(Math.max(0, agent.value));
-      if (lv > maxLogVal) maxLogVal = lv;
-    }
-    // 也将最高阶上升门槛纳入坐标跨度，使门槛虚线落在画布可视区内
-    for (let c = 0; c < classCount - 1; c += 1) {
-      const th = this.classAscendThreshold(c);
-      if (th !== null) {
-        const lv = Math.log1p(Math.max(0, th)) * 1.08;
-        if (lv > maxLogVal) maxLogVal = lv;
-      }
-    }
-
-    const popScale = agents.length > 300 ? 0.65 : agents.length > 120 ? 0.82 : 1;
+    const geom = this.laneGeometry(classCount, classAlive);
+    const innerW = Math.max(60, geom.right - geom.plotLeft - 14);
+    const maxLog10 = this.computeMaxLog10(classCount);
+    const popScale = agents.length > 300 ? 0.68 : agents.length > 120 ? 0.84 : 1;
 
     for (let idx = 0; idx < agents.length; idx += 1) {
       const agent = agents[idx];
       if (agent === undefined) continue;
-      const lane = lanes[agent.classIndex] ?? { y0: 16, h: 48 };
+      const lane = geom.lanes[agent.classIndex] ?? { y0: 16, h: 48 };
       const laneCenterY = lane.y0 + lane.h * 0.5;
-      const jitterY = (goldenPhase(idx, 3) - 0.5) * Math.max(8, lane.h * 0.56);
+      const jitterY = (goldenPhase(idx, 2.71) - 0.5) * Math.max(8, lane.h * 0.56);
       const ty = laneCenterY + jitterY;
 
       let tx: number;
       if (this.layoutMode === 'wealth') {
-        const ratio = Math.min(1, Math.log1p(Math.max(0, agent.value)) / maxLogVal);
-        const zeroJitter = agent.value <= 0.01 ? goldenPhase(idx, 5) * 28 : 0;
-        tx = left + 12 + ratio * innerW + zeroJitter;
+        if (agent.value <= 0.01) {
+          // 修正 t=0 全员零财富挤在左缘的问题：确定性散开在起步观测区，纯 UI 排布不改数值
+          const startSpread = Math.min(180, innerW * 0.28);
+          tx = geom.plotLeft + 8 + goldenPhase(idx, 5.13) * startSpread;
+        } else {
+          const ratio = Math.min(1, Math.log10(1 + Math.max(0, agent.value)) / maxLog10);
+          tx = geom.plotLeft + 8 + ratio * innerW;
+        }
       } else {
-        const phaseX = goldenPhase(idx, 1);
+        const phaseX = goldenPhase(idx, 1.37);
         const degreeShift =
           (agent.ties.length / Math.max(1, this.state.config.network.maxDegree) - 0.5) * 0.08;
-        const clamped = Math.min(0.97, Math.max(0.03, phaseX + degreeShift));
-        tx = left + 12 + clamped * innerW;
+        const clamped = Math.min(0.96, Math.max(0.04, phaseX + degreeShift));
+        tx = geom.plotLeft + 8 + clamped * innerW;
       }
 
-      const baseR = (4.2 + Math.min(5.5, Math.log1p(Math.max(0, agent.value)) * 0.75)) * popScale;
+      const baseR =
+        (3.4 + Math.min(3.6, (Math.log10(1 + Math.max(0, agent.value)) / maxLog10) * 3.4)) *
+        popScale;
       const existing = this.sprites.get(agent.id);
       if (existing === undefined) {
         this.sprites.set(agent.id, {
@@ -365,9 +466,9 @@ export class LivingArenaCanvas {
       }
     }
 
-    // 每层泳道内运行轻量碰撞分离，消除低阶层节点堆叠重叠
+    // 每层地层带内运行确定性碰撞分离，防止节点重叠
     for (let c = 0; c < classCount; c += 1) {
-      const lane = lanes[c] ?? { y0: 16, h: 48 };
+      const lane = geom.lanes[c] ?? { y0: 16, h: 48 };
       const laneSprites: {
         sprite: NodeSprite;
         node: {
@@ -390,8 +491,8 @@ export class LivingArenaCanvas {
             x: sp.tx,
             y: sp.ty,
             radius: sp.radius,
-            minX: left + sp.radius + 4,
-            maxX: right - sp.radius - 4,
+            minX: geom.plotLeft + sp.radius + 3,
+            maxX: geom.right - sp.radius - 6,
             minY: lane.y0 + sp.radius + 4,
             maxY: lane.y0 + lane.h - sp.radius - 4,
           },
@@ -454,16 +555,16 @@ export class LivingArenaCanvas {
       this.lastEventSeqKey = '';
       return;
     }
+    if (prefersReducedMotion()) return;
     const last = events[events.length - 1];
     if (last === undefined) return;
     const key = `${last.tick}:${last.seq}`;
     if (key === this.lastEventSeqKey) return;
     this.lastEventSeqKey = key;
 
-    // 仅抽取当前最新 tick 的关键交互事件转化为轻量流光粒子（上限 24 条防视觉过载）
     const targetTick = last.tick;
     let added = 0;
-    for (let i = events.length - 1; i >= 0 && added < 24; i -= 1) {
+    for (let i = events.length - 1; i >= 0 && added < 20; i -= 1) {
       const ev = events[i];
       if (ev === undefined || ev.tick < targetTick) break;
       if (ev.type === 'class_ascended') {
@@ -471,12 +572,13 @@ export class LivingArenaCanvas {
         if (sp !== undefined) {
           this.effects.push({
             kind: 'ascend',
+            targetClass: ev.to,
             fromX: sp.x,
             fromY: sp.y,
             toX: sp.tx,
             toY: sp.ty,
-            ttl: 22,
-            maxTtl: 22,
+            ttl: 28,
+            maxTtl: 28,
           });
           added += 1;
         }
@@ -485,12 +587,13 @@ export class LivingArenaCanvas {
         if (sp !== undefined) {
           this.effects.push({
             kind: 'descend',
+            targetClass: ev.to,
             fromX: sp.x,
             fromY: sp.y,
             toX: sp.tx,
             toY: sp.ty,
-            ttl: 20,
-            maxTtl: 20,
+            ttl: 24,
+            maxTtl: 24,
           });
           added += 1;
         }
@@ -500,20 +603,34 @@ export class LivingArenaCanvas {
         if (a !== undefined && b !== undefined) {
           this.effects.push({
             kind: 'compete',
+            targetClass: b.classIndex,
             fromX: a.x,
             fromY: a.y,
             toX: b.x,
             toY: b.y,
-            ttl: 16,
-            maxTtl: 16,
+            ttl: 18,
+            maxTtl: 18,
           });
           added += 1;
         }
       }
     }
-    if (this.effects.length > 48) {
-      this.effects.splice(0, this.effects.length - 48);
+    if (this.effects.length > 40) {
+      this.effects.splice(0, this.effects.length - 40);
     }
+  }
+
+  private ensurePatterns(
+    ctx: CanvasRenderingContext2D,
+    pal: ResolvedStrataPalette,
+  ): readonly (CanvasPattern | null)[] {
+    if (this.patternCacheTheme !== pal.theme || this.cachedPatterns.length !== 5) {
+      this.patternCacheTheme = pal.theme;
+      this.cachedPatterns = [0, 1, 2, 3, 4].map((c) =>
+        createCanvasLithologyPattern(ctx, c, pal.patStroke, pal.patFill),
+      );
+    }
+    return this.cachedPatterns;
   }
 
   private scheduleDraw(): void {
@@ -541,6 +658,10 @@ export class LivingArenaCanvas {
     }
     if (ctx === null) return false;
 
+    const pal = resolveStrataPalette(this.theme);
+    const patterns = this.ensurePatterns(ctx, pal);
+    const reduced = prefersReducedMotion();
+
     const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
     const targetW = Math.round(this.width * dpr);
     const targetH = Math.round(this.height * dpr);
@@ -548,20 +669,18 @@ export class LivingArenaCanvas {
       this.canvas.width = targetW;
       this.canvas.height = targetH;
     }
+
     ctx.save();
     ctx.scale(dpr, dpr);
-
-    const isPaper = this.theme === 'paper';
-    const palette = isPaper ? PAPER_CLASS_HEX : OBSIDIAN_CLASS_HEX;
-    ctx.fillStyle = isPaper ? '#f8fafc' : '#070c18';
+    ctx.fillStyle = pal.surface;
     ctx.fillRect(0, 0, this.width, this.height);
 
     if (this.state === null) {
-      ctx.fillStyle = isPaper ? '#64748b' : '#94a3b8';
-      ctx.font = '13px Inter, system-ui, sans-serif';
+      ctx.fillStyle = pal.ink3;
+      ctx.font = `13px ${pal.fontUi}`;
       ctx.textAlign = 'center';
       ctx.fillText(
-        '选择上方探索剧本或点击「开始」，唤醒五阶层社会生态剧场',
+        '按 Space 运行，或选择右侧探索卷宗唤醒地层剖面',
         this.width / 2,
         this.height / 2,
       );
@@ -571,109 +690,246 @@ export class LivingArenaCanvas {
 
     const config = this.state.config;
     const classCount = config.population.classCount;
-    const innerWRef = { val: 0 };
-
-    // 统计每层存活数与最大 logVal（用于画升阶门槛线）
     const classAlive = new Array<number>(classCount).fill(0);
-    let maxLogVal = 4;
     for (const agent of this.state.society.agents) {
-      if (!agent.alive) continue;
-      classAlive[agent.classIndex] = (classAlive[agent.classIndex] ?? 0) + 1;
-      const lv = Math.log1p(Math.max(0, agent.value));
-      if (lv > maxLogVal) maxLogVal = lv;
+      if (agent.alive) classAlive[agent.classIndex] = (classAlive[agent.classIndex] ?? 0) + 1;
     }
-    const { left, right, lanes } = this.laneGeometry(classCount, classAlive);
-    const innerW = Math.max(60, right - left - 24);
-    innerWRef.val = innerW;
-    for (let c = 0; c < classCount - 1; c += 1) {
-      const th = this.classAscendThreshold(c);
-      if (th !== null) {
-        const lv = Math.log1p(Math.max(0, th)) * 1.08;
-        if (lv > maxLogVal) maxLogVal = lv;
-      }
-    }
+    const totalAlive = classAlive.reduce((a, b) => a + b, 0);
+    const geom = this.laneGeometry(classCount, classAlive);
+    const innerW = Math.max(60, geom.right - geom.plotLeft - 14);
+    const maxLog10 = this.computeMaxLog10(classCount);
+    const compactWidth = this.width < 540;
 
-    // 1. 绘制五条阶级水平生态泳道（空泳道自动折叠为紧凑条）
+    // 1. 绘制五层水平地层带、左缘岩性样带、层理线与升阶门槛虚线
     for (let c = 0; c < classCount; c += 1) {
-      const visualRow = classCount - 1 - c;
-      const lane = lanes[c] ?? { y0: 16, h: 48 };
+      const lane = geom.lanes[c] ?? { y0: 16, h: 48 };
       const y0 = lane.y0;
       const laneH = lane.h;
-      const compact = laneH < 34;
-      const color = palette[c] ?? '#38bdf8';
+      const compactLane = laneH < 36;
+      const color = pal.classes[c] ?? pal.classes[0];
+      const meta = stratumMeta(c);
 
-      ctx.fillStyle =
-        visualRow % 2 === 0
-          ? isPaper
-            ? 'rgba(15, 23, 42, 0.025)'
-            : 'rgba(30, 41, 59, 0.28)'
-          : isPaper
-            ? 'rgba(15, 23, 42, 0.008)'
-            : 'rgba(15, 23, 42, 0.14)';
-      ctx.fillRect(left, y0 + 2, right - left, laneH - 4);
-
-      // 左侧阶级色标条与标题
+      // 整条地层带淡矿物底色（选中整层高亮时提升对比度）
+      const stratumActive = this.focusedStratum === c;
+      const stratumDimmed = this.focusedStratum !== null && !stratumActive;
+      ctx.save();
+      ctx.globalAlpha = stratumActive
+        ? pal.bandAlpha * 1.9
+        : stratumDimmed
+          ? pal.bandAlpha * 0.45
+          : pal.bandAlpha;
       ctx.fillStyle = color;
-      ctx.fillRect(left - 4, y0 + 4, 3, laneH - 8);
-
-      ctx.font = '600 11.5px Inter, system-ui, sans-serif';
-      ctx.textAlign = 'right';
-      ctx.fillStyle = isPaper ? '#0f172a' : '#e2e8f0';
-      ctx.fillText(
-        `${classSymbol(c)} C${c}`,
-        left - 12,
-        compact ? y0 + laneH * 0.65 : y0 + laneH * 0.44,
-      );
-
-      if (!compact) {
-        ctx.font = '10.5px JetBrains Mono, monospace';
-        ctx.fillStyle = isPaper ? '#64748b' : '#94a3b8';
-        const envVal = this.state.society.eByClass[c] ?? 1;
-        ctx.fillText(`E=${envVal.toFixed(2)}`, left - 12, y0 + laneH * 0.44 + 14);
+      ctx.fillRect(geom.left, y0, geom.right - geom.left, laneH);
+      if (stratumActive) {
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = pal.now;
+        ctx.fillRect(0, y0 + 2, 3, Math.max(4, laneH - 4));
       }
+      ctx.restore();
 
-      // 右侧存活人数统计与迷你占比柱
-      const count = classAlive[c] ?? 0;
-      const share =
-        this.state.society.agents.length > 0 ? count / this.state.society.agents.length : 0;
+      // 左缘岩性纹理样带（颜色 × 岩性花纹双重编码）
+      ctx.save();
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.56;
+      ctx.fillRect(geom.left, y0, geom.swatchW, laneH);
+      ctx.globalAlpha = 1;
+      const pat = patterns[c];
+      if (pat !== null && pat !== undefined) {
+        ctx.fillStyle = pat;
+        ctx.fillRect(geom.left, y0, geom.swatchW, laneH);
+      }
+      ctx.restore();
+
+      // 水平层理分割线
+      ctx.strokeStyle = pal.rule2;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(geom.left, y0 + laneH + 0.5);
+      ctx.lineTo(geom.right, y0 + laneH + 0.5);
+      ctx.stroke();
+
+      // 左侧地层标头：矢量几何符号 + C0..C4 + 岩名 + E 系数
+      const labelY = compactLane ? y0 + laneH * 0.5 + 3 : y0 + 22;
+      drawCanvasClassGlyph(ctx, c, compactWidth ? 10 : 14, labelY - 3, 4.5, color, pal.ink1);
+
       ctx.textAlign = 'left';
-      ctx.fillStyle = isPaper ? '#334155' : '#cbd5e1';
-      ctx.fillText(`${count}人`, right + 10, compact ? y0 + laneH * 0.65 : y0 + laneH * 0.46);
-      if (!compact) {
-        ctx.fillStyle = isPaper ? 'rgba(15,23,42,0.08)' : 'rgba(148,163,184,0.15)';
-        ctx.fillRect(right + 10, y0 + laneH * 0.46 + 6, 54, 5);
-        ctx.fillStyle = color;
-        ctx.fillRect(right + 10, y0 + laneH * 0.46 + 6, Math.round(54 * Math.min(1, share)), 5);
+      ctx.fillStyle = pal.ink1;
+      ctx.font = `700 12px ${pal.fontUi}`;
+      ctx.fillText(`C${c}`, compactWidth ? 20 : 25, labelY);
+
+      if (!compactWidth) {
+        ctx.fillStyle = pal.ink3;
+        ctx.font = `500 11px ${pal.fontUi}`;
+        ctx.fillText(meta.rockName, 46, labelY);
       }
 
-      // 财富模式下画出该阶级向上跨越门槛虚线
+      if (!compactLane) {
+        ctx.fillStyle = pal.ink3;
+        ctx.font = `500 10px ${pal.fontData}`;
+        const envVal = this.state.society.eByClass[c] ?? 1;
+        ctx.fillText(`E ${envVal.toFixed(2)}`, compactWidth ? 20 : 25, labelY + 14);
+      }
+
+      // 财富模式下画出向上跨越门槛虚线（采用目标地层矿物色）
       if (this.layoutMode === 'wealth' && c < classCount - 1) {
         const threshold = this.classAscendThreshold(c);
         if (threshold !== null && threshold > 0) {
-          const tx = left + 12 + Math.min(1, Math.log1p(threshold) / maxLogVal) * innerW;
+          const tx = geom.plotLeft + 8 + Math.min(1, Math.log10(1 + threshold) / maxLog10) * innerW;
+          const targetColor = pal.classes[c + 1] ?? color;
           ctx.save();
-          ctx.strokeStyle = isPaper ? 'rgba(2, 132, 199, 0.42)' : 'rgba(56, 189, 248, 0.36)';
+          ctx.strokeStyle = targetColor;
           ctx.setLineDash([3, 3]);
-          ctx.lineWidth = 1;
+          ctx.lineWidth = 1.4;
           ctx.beginPath();
-          ctx.moveTo(tx, y0 + 5);
-          ctx.lineTo(tx, y0 + laneH - 5);
+          ctx.moveTo(tx, y0 + 4);
+          ctx.lineTo(tx, y0 + laneH - 4);
           ctx.stroke();
-          ctx.fillStyle = isPaper ? '#0284c7' : '#38bdf8';
-          ctx.font = '9.5px JetBrains Mono, monospace';
-          ctx.textAlign = 'right';
-          ctx.fillText(`▲${formatNumber(threshold, 0)}`, tx - 3, y0 + 13);
+          ctx.setLineDash([]);
+          ctx.fillStyle = pal.ink2;
+          ctx.font = `600 10px ${pal.fontData}`;
+          const flipLeft = tx > geom.right - 92;
+          ctx.textAlign = flipLeft ? 'right' : 'left';
+          ctx.fillText(
+            `升 C${c + 1} · ${formatNumber(threshold, 0)}`,
+            flipLeft ? tx - 5 : tx + 5,
+            y0 + 13,
+          );
           ctx.restore();
         }
       }
     }
 
-    // 2. 推进精灵平滑插值
+    // 纵轴与底轴主规则线
+    ctx.strokeStyle = pal.ink1;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(geom.left, geom.top);
+    ctx.lineTo(geom.left, geom.axisY);
+    ctx.stroke();
+
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(geom.left, geom.axisY + 0.5);
+    ctx.lineTo(geom.right, geom.axisY + 0.5);
+    ctx.stroke();
+
+    // 底部对数财富刻度
+    ctx.fillStyle = pal.ink3;
+    ctx.font = `500 10px ${pal.fontData}`;
+    if (this.layoutMode === 'wealth') {
+      const candidates: readonly [number, string][] = [
+        [1, '1'],
+        [10, '10'],
+        [100, '100'],
+        [1000, '1k'],
+        [10000, '10k'],
+      ];
+      for (const [val, label] of candidates) {
+        const lv = Math.log10(1 + val);
+        if (lv > maxLog10 * 0.96) continue;
+        const x = geom.plotLeft + 8 + (lv / maxLog10) * innerW;
+        if (x > geom.right - 74) continue;
+        ctx.strokeStyle = pal.ink1;
+        ctx.beginPath();
+        ctx.moveTo(x, geom.axisY);
+        ctx.lineTo(x, geom.axisY + 4);
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.fillText(label, x, geom.axisY + 14);
+      }
+      ctx.textAlign = 'right';
+      ctx.fillText('财富 V · 对数', geom.right, geom.axisY + 14);
+    } else {
+      ctx.textAlign = 'right';
+      ctx.fillText('社会关系星群相位', geom.right, geom.axisY + 14);
+    }
+
+    // 2. 右侧地层柱（Stratigraphic Column）与对比楔形
+    if (geom.showColumn && totalAlive > 0) {
+      const colH = geom.axisY - geom.top;
+      let accY = geom.axisY;
+      const columnLabels: { c: number; count: number; y: number }[] = [];
+      for (let c = 0; c < classCount; c += 1) {
+        const count = classAlive[c] ?? 0;
+        const hSlice = (count / totalAlive) * colH;
+        const s0 = accY - hSlice;
+        const s1 = accY;
+        accY = s0;
+        const lane = geom.lanes[c] ?? { y0: 16, h: 48 };
+        const color = pal.classes[c] ?? pal.classes[0];
+
+        // 对比楔形连接左侧地层带与右侧柱状段
+        if (hSlice > 0.5) {
+          ctx.save();
+          ctx.fillStyle = color;
+          ctx.globalAlpha = 0.065;
+          ctx.beginPath();
+          ctx.moveTo(geom.right, lane.y0);
+          ctx.lineTo(geom.colX, s0);
+          ctx.lineTo(geom.colX, s1);
+          ctx.lineTo(geom.right, lane.y0 + lane.h);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+
+          // 柱状段填充 + 岩性纹理
+          ctx.save();
+          ctx.fillStyle = color;
+          ctx.fillRect(geom.colX, s0, geom.colW, hSlice);
+          const pat = patterns[c];
+          if (pat !== null && pat !== undefined) {
+            ctx.fillStyle = pat;
+            ctx.fillRect(geom.colX, s0, geom.colW, hSlice);
+          }
+          ctx.strokeStyle = pal.surface;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(geom.colX, s0);
+          ctx.lineTo(geom.colX + geom.colW, s0);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        if (count > 0) {
+          columnLabels.push({ c, count, y: (s0 + s1) * 0.5 + 3.5 });
+        }
+      }
+
+      // 柱右标签防重叠（自底向上保持 ≥12px 垂直间距，薄顶层 C4 亦完整显示）
+      let prevY = geom.axisY + 4;
+      for (const lbl of columnLabels) {
+        const clampedY = Math.max(geom.top + 9, Math.min(lbl.y, prevY - 12));
+        prevY = clampedY;
+        ctx.fillStyle = pal.ink2;
+        ctx.font = `600 10.5px ${pal.fontData}`;
+        ctx.textAlign = 'left';
+        ctx.fillText(`C${lbl.c} ${lbl.count}`, geom.colX + geom.colW + 7, clampedY);
+      }
+      ctx.strokeStyle = pal.ink1;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(geom.colX + 0.5, geom.top + 0.5, geom.colW, colH);
+
+      ctx.fillStyle = pal.ink3;
+      ctx.font = `500 10px ${pal.fontData}`;
+      ctx.textAlign = 'left';
+      ctx.fillText(`地层柱 · ${totalAlive}人`, geom.colX, geom.axisY + 14);
+    } else if (!geom.showColumn) {
+      // 窄屏右侧紧凑人数
+      for (let c = 0; c < classCount; c += 1) {
+        const lane = geom.lanes[c] ?? { y0: 16, h: 48 };
+        ctx.fillStyle = pal.ink2;
+        ctx.font = `600 10px ${pal.fontData}`;
+        ctx.textAlign = 'left';
+        ctx.fillText(`${classAlive[c] ?? 0}人`, geom.right + 6, lane.y0 + lane.h * 0.5 + 3);
+      }
+    }
+
+    // 3. 推进精灵平滑插值
     let stillMoving = false;
     for (const sprite of this.sprites.values()) {
       const dx = sprite.tx - sprite.x;
       const dy = sprite.ty - sprite.y;
-      if (Math.abs(dx) > 0.35 || Math.abs(dy) > 0.35) {
+      if (!reduced && (Math.abs(dx) > 0.35 || Math.abs(dy) > 0.35)) {
         sprite.x += dx * 0.24;
         sprite.y += dy * 0.24;
         stillMoving = true;
@@ -683,9 +939,8 @@ export class LivingArenaCanvas {
       }
     }
 
-    // 3. 绘制社会关系连边（大人口自动收敛为仅绘制焦点/化身个体连边，保证 60fps 丝滑）
+    // 4. 绘制社会关系连边（淡中性墨线，跨层焦点边用金矿色强调）
     const focusId = this.hoveredAgentId ?? this.selectedAgentId ?? this.avatarId;
-    const totalAlive = classAlive.reduce((a, b) => a + b, 0);
     const drawGlobalEdges = this.showAllEdges && totalAlive <= 140;
 
     for (const agent of this.state.society.agents) {
@@ -699,53 +954,55 @@ export class LivingArenaCanvas {
         const spB = this.sprites.get(neighborId);
         if (spB === undefined || !spB.alive) continue;
         const cross = spA.classIndex !== spB.classIndex;
+        ctx.save();
         ctx.beginPath();
         if (cross) {
-          const midX = (spA.x + spB.x) * 0.5 + (spA.y - spB.y) * 0.12;
+          const midX = (spA.x + spB.x) * 0.5 + (spA.y - spB.y) * 0.1;
           const midY = (spA.y + spB.y) * 0.5;
           ctx.moveTo(spA.x, spA.y);
           ctx.quadraticCurveTo(midX, midY, spB.x, spB.y);
-          ctx.strokeStyle = isFocusedEdge
-            ? 'rgba(245, 158, 11, 0.85)'
-            : isPaper
-              ? 'rgba(217, 119, 6, 0.22)'
-              : 'rgba(245, 158, 11, 0.18)';
         } else {
           ctx.moveTo(spA.x, spA.y);
           ctx.lineTo(spB.x, spB.y);
-          ctx.strokeStyle = isFocusedEdge
-            ? 'rgba(56, 189, 248, 0.85)'
-            : isPaper
-              ? 'rgba(100, 116, 139, 0.16)'
-              : 'rgba(148, 163, 184, 0.12)';
         }
-        ctx.lineWidth = isFocusedEdge ? 1.8 : 0.9;
+        ctx.strokeStyle = isFocusedEdge ? (cross ? pal.classes[4] : pal.ink1) : pal.ink2;
+        ctx.globalAlpha = isFocusedEdge ? 0.72 : cross ? 0.17 : 0.12;
+        ctx.lineWidth = isFocusedEdge ? 1.5 : 0.75;
         ctx.stroke();
+        ctx.restore();
       }
     }
 
-    // 4. 绘制实时行动流光粒子（升降阶轨迹、竞争闪电弧）
+    // 5. 全站唯一作者化动效时刻：升降阶流光曲线与竞争虚线弧
     for (let i = this.effects.length - 1; i >= 0; i -= 1) {
       const fx = this.effects[i];
       if (fx === undefined) continue;
       const alpha = fx.ttl / fx.maxTtl;
       ctx.save();
+      ctx.globalAlpha = Math.min(1, alpha * 0.92);
       if (fx.kind === 'compete') {
-        ctx.strokeStyle = `rgba(192, 132, 252, ${(alpha * 0.85).toFixed(2)})`;
-        ctx.lineWidth = 2;
+        const midX = (fx.fromX + fx.toX) * 0.5;
+        const midY = Math.min(fx.fromY, fx.toY) - 20;
+        ctx.strokeStyle = pal.ink2;
+        ctx.setLineDash([2, 3]);
+        ctx.lineWidth = 1.4;
         ctx.beginPath();
         ctx.moveTo(fx.fromX, fx.fromY);
-        ctx.lineTo(fx.toX, fx.toY);
+        ctx.quadraticCurveTo(midX, midY, fx.toX, fx.toY);
         ctx.stroke();
       } else {
-        const ringColor =
-          fx.kind === 'ascend'
-            ? `rgba(56, 189, 248, ${(alpha * 0.9).toFixed(2)})`
-            : `rgba(251, 146, 60, ${(alpha * 0.9).toFixed(2)})`;
-        ctx.strokeStyle = ringColor;
-        ctx.lineWidth = 2;
+        const trailColor =
+          fx.kind === 'ascend' ? (pal.classes[fx.targetClass] ?? pal.classes[2]) : pal.nowInk;
+        ctx.strokeStyle = trailColor;
+        ctx.lineWidth = 1.8;
         ctx.beginPath();
-        ctx.arc(fx.toX, fx.toY, 6 + (1 - alpha) * 16, 0, Math.PI * 2);
+        ctx.moveTo(fx.fromX, fx.fromY);
+        ctx.bezierCurveTo(fx.fromX + 26, fx.fromY - 8, fx.toX - 20, fx.toY + 18, fx.toX, fx.toY);
+        ctx.stroke();
+        // 终点波纹环
+        ctx.beginPath();
+        ctx.arc(fx.toX, fx.toY, 5 + (1 - alpha) * 12, 0, Math.PI * 2);
+        ctx.lineWidth = 1.4;
         ctx.stroke();
       }
       ctx.restore();
@@ -757,89 +1014,185 @@ export class LivingArenaCanvas {
       }
     }
 
-    // 5. 绘制智能体精灵节点与生命弧（支持 Focus Dimming 聚光灯）
+    // 6. 绘制已故个体（淡墨色 × 记号，不套红绿）
+    if (totalAlive <= 180) {
+      ctx.save();
+      ctx.strokeStyle = pal.ink3;
+      ctx.lineWidth = 1.1;
+      ctx.globalAlpha = 0.55;
+      for (const agent of this.state.society.agents) {
+        if (agent.alive) continue;
+        const sp = this.sprites.get(agent.id);
+        if (sp === undefined) continue;
+        ctx.beginPath();
+        ctx.moveTo(sp.x - 2.6, sp.y - 2.6);
+        ctx.lineTo(sp.x + 2.6, sp.y + 2.6);
+        ctx.moveTo(sp.x + 2.6, sp.y - 2.6);
+        ctx.lineTo(sp.x - 2.6, sp.y + 2.6);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 7. 绘制存活个体节点（Focus Dimming + 勘探橙化身外环与带描边引线）
     const focusAgent =
       focusId === null ? undefined : this.state.society.agents.find((a) => a.id === focusId);
     const focusNeighbors = new Set<string>(focusAgent?.ties ?? []);
     const hasFocus = focusId !== null && focusAgent !== undefined && focusAgent.alive;
 
+    let avatarDraw: { x: number; y: number; r: number; id: string; classIndex: number } | null =
+      null;
+
     for (const agent of this.state.society.agents) {
       const sp = this.sprites.get(agent.id);
       if (sp === undefined || !agent.alive) continue;
-      const color = palette[agent.classIndex] ?? '#38bdf8';
+      const color = pal.classes[agent.classIndex] ?? pal.classes[0];
       const isSelected = agent.id === this.selectedAgentId;
       const isHovered = agent.id === this.hoveredAgentId;
       const isAvatar = agent.id === this.avatarId;
-      const inFocusScope = !hasFocus || agent.id === focusId || focusNeighbors.has(agent.id);
+      const inFocusScope =
+        this.focusedStratum !== null
+          ? agent.classIndex === this.focusedStratum || isAvatar
+          : !hasFocus || agent.id === focusId || focusNeighbors.has(agent.id);
 
-      // 濒临跌落琥珀预警光环
+      // 濒临被动跌落警告虚线环
       if (
         inFocusScope &&
         agent.belowNeedStreak >= Math.max(3, Math.floor(config.need.belowNeedLimit * 0.5))
       ) {
+        ctx.save();
         ctx.beginPath();
-        ctx.arc(sp.x, sp.y, sp.radius + 4, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(251, 146, 60, 0.65)';
-        ctx.lineWidth = 1.4;
+        ctx.arc(sp.x, sp.y, sp.radius + 3.5, 0, Math.PI * 2);
+        ctx.strokeStyle = pal.warn;
+        ctx.setLineDash([2, 2]);
+        ctx.lineWidth = 1.3;
         ctx.stroke();
+        ctx.restore();
       }
 
-      // 主圆体
+      // 主圆体 + 浅色表面描边隔离
+      ctx.save();
+      ctx.globalAlpha = !inFocusScope ? 0.28 : isSelected || isHovered || isAvatar ? 1 : 0.92;
       ctx.beginPath();
       ctx.arc(sp.x, sp.y, sp.radius, 0, Math.PI * 2);
       ctx.fillStyle = color;
-      ctx.globalAlpha = !inFocusScope ? 0.24 : isSelected || isHovered || isAvatar ? 1 : 0.88;
       ctx.fill();
-      ctx.globalAlpha = 1;
+      ctx.strokeStyle = isAvatar ? pal.ink1 : pal.surface;
+      ctx.lineWidth = isAvatar ? 1.4 : 1;
+      ctx.stroke();
+      ctx.restore();
 
-      // 生命余量外弧（人口 <= 250 时绘制精细弧线）
-      if (totalAlive <= 250 && agent.initialLife > 0) {
+      // 生命余量细弧（小人口清晰展示）
+      if (totalAlive <= 200 && agent.initialLife > 0 && inFocusScope) {
         const lifeFrac = Math.min(1, Math.max(0, agent.remainingLife / agent.initialLife));
+        ctx.save();
         ctx.beginPath();
-        ctx.arc(sp.x, sp.y, sp.radius + 2.1, -Math.PI / 2, -Math.PI / 2 + lifeFrac * Math.PI * 2);
-        ctx.strokeStyle = isPaper ? 'rgba(15, 23, 42, 0.35)' : 'rgba(241, 245, 249, 0.42)';
-        ctx.lineWidth = 1.1;
+        ctx.arc(sp.x, sp.y, sp.radius + 2.2, -Math.PI / 2, -Math.PI / 2 + lifeFrac * Math.PI * 2);
+        ctx.strokeStyle = pal.ink3;
+        ctx.globalAlpha = 0.45;
+        ctx.lineWidth = 1;
         ctx.stroke();
+        ctx.restore();
       }
 
-      // 焦点 / 化身星环高亮
       if (isAvatar) {
-        ctx.beginPath();
-        ctx.arc(sp.x, sp.y, sp.radius + 6, 0, Math.PI * 2);
-        ctx.strokeStyle = '#f59e0b';
-        ctx.lineWidth = 2.2;
-        ctx.stroke();
+        avatarDraw = {
+          x: sp.x,
+          y: sp.y,
+          r: sp.radius,
+          id: agent.id,
+          classIndex: agent.classIndex,
+        };
       } else if (isSelected || isHovered) {
+        ctx.save();
         ctx.beginPath();
-        ctx.arc(sp.x, sp.y, sp.radius + 5, 0, Math.PI * 2);
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2;
+        ctx.arc(sp.x, sp.y, sp.radius + 4.5, 0, Math.PI * 2);
+        ctx.strokeStyle = pal.ink1;
+        ctx.lineWidth = 1.6;
         ctx.stroke();
+        ctx.restore();
       }
     }
 
-    // 6. 竞争瞄准预演弧线（悬停底部竞争卡时高亮目标）
+    // 8. 竞争瞄准预演弧线（悬停底部竞争卡时高亮目标）
     if (this.previewTargetId !== null && this.avatarId !== null) {
       const src = this.sprites.get(this.avatarId);
       const dst = this.sprites.get(this.previewTargetId);
       if (src !== undefined && dst !== undefined && src.alive && dst.alive) {
         ctx.save();
         const midX = (src.x + dst.x) * 0.5;
-        const midY = (src.y + dst.y) * 0.5 - Math.max(24, Math.abs(src.x - dst.x) * 0.18);
+        const midY = (src.y + dst.y) * 0.5 - Math.max(24, Math.abs(src.x - dst.x) * 0.16);
         ctx.beginPath();
         ctx.moveTo(src.x, src.y);
         ctx.quadraticCurveTo(midX, midY, dst.x, dst.y);
-        ctx.strokeStyle = isPaper ? '#7c3aed' : '#c084fc';
-        ctx.lineWidth = 2.2;
-        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = pal.ink1;
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([4, 3]);
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.arc(dst.x, dst.y, dst.radius + 7, 0, Math.PI * 2);
+        ctx.arc(dst.x, dst.y, dst.radius + 6.5, 0, Math.PI * 2);
         ctx.setLineDash([]);
+        ctx.strokeStyle = pal.now;
+        ctx.lineWidth = 2;
         ctx.stroke();
+
+        // 悬停竞争卡时，在瞄准弧中点直接浮现战术胜率/损益微标
+        if (this.previewTargetCaption !== null && this.previewTargetCaption !== '') {
+          const cap = this.previewTargetCaption;
+          ctx.font = `600 10.5px ${pal.fontData}`;
+          const tw = ctx.measureText(cap).width;
+          const bx = Math.min(geom.right - tw - 16, Math.max(geom.plotLeft + 4, midX - tw / 2 - 6));
+          const by = Math.max(geom.top + 4, midY - 12);
+          ctx.fillStyle = pal.surface;
+          ctx.fillRect(bx, by, tw + 12, 18);
+          ctx.strokeStyle = pal.now;
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(bx + 0.5, by + 0.5, tw + 11, 17);
+          ctx.fillStyle = pal.ink1;
+          ctx.textAlign = 'left';
+          ctx.fillText(cap, bx + 6, by + 12.5);
+        }
         ctx.restore();
       }
+    }
+
+    // 9. 最顶层绘制勘探橙化身外环 + 带底色描边引线标签，避免被连边遮挡
+    if (avatarDraw !== null) {
+      const { x, y, r, id } = avatarDraw;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, Math.max(9.5, r + 5), 0, Math.PI * 2);
+      ctx.strokeStyle = pal.now;
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      const placeLeft = x > geom.right - 104;
+      const placeBelow = y < geom.top + 32;
+      const dx = placeLeft ? -14 : 14;
+      const dy = placeBelow ? 14 : -14;
+      const elbowX = x + dx;
+      const elbowY = y + dy;
+      const tipX = elbowX + (placeLeft ? -8 : 8);
+
+      ctx.strokeStyle = pal.now;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(x + (placeLeft ? -7 : 7), y + (placeBelow ? 7 : -7));
+      ctx.lineTo(elbowX, elbowY);
+      ctx.lineTo(tipX, elbowY);
+      ctx.stroke();
+
+      const label = `你 · ${id}`;
+      ctx.font = `700 11px ${pal.fontUi}`;
+      ctx.textAlign = placeLeft ? 'right' : 'left';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = pal.surface;
+      ctx.strokeText(label, tipX + (placeLeft ? -3 : 3), elbowY + 4);
+      ctx.fillStyle = pal.nowInk;
+      ctx.fillText(label, tipX + (placeLeft ? -3 : 3), elbowY + 4);
+      ctx.restore();
     }
 
     ctx.restore();

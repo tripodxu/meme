@@ -8,7 +8,9 @@ import {
 } from '../../app/view-model.js';
 import { emptyChart, renderForestPlot, renderLineChart } from '../charts/core.js';
 import { sampleRows } from '../charts/lttb.js';
-import { append, badge, card, h, table } from '../dom.js';
+import { icon } from '../components/icon.js';
+import { append, badge, card, h, table, type Child } from '../dom.js';
+import { directionGlyph } from '../strata/glyph.js';
 import type { StratifyApp } from '../app.js';
 
 export function renderReplay(root: HTMLElement, app: StratifyApp): void {
@@ -60,65 +62,90 @@ export function renderReplay(root: HTMLElement, app: StratifyApp): void {
           }),
         ]);
 
+  const importCard = card(
+    '离线归档导入、逐帧回放与双宇宙基准绑定',
+    [
+      h('div', { class: 'actions-row' }, [
+        h(
+          'button',
+          {
+            class: 'btn btn-primary',
+            type: 'button',
+            disabled: snapshot.runId === null,
+            onClick: () => app.downloadBundle(),
+          },
+          [icon('download', 13), h('span', { text: '导出完整 Bundle' })],
+        ),
+        h('label', { class: 'btn', for: 'replay-file' }, [
+          icon('upload', 13),
+          h('span', { text: '导入并载入回放' }),
+        ]),
+        fileInput,
+        h('label', { class: 'btn', for: 'compare-only-file', text: '导入对照基准（不覆盖）' }),
+        compareFileInput,
+        h(
+          'button',
+          {
+            class: 'btn',
+            type: 'button',
+            disabled: snapshot.runId === null,
+            onClick: () => app.pinCurrentAsBaseline(),
+          },
+          [icon('pin', 13), h('span', { text: '锁定当前为基准' })],
+        ),
+        h('button', {
+          class: 'btn',
+          type: 'button',
+          text: '从头回放',
+          disabled: snapshot.replay === null,
+          onClick: () => app.controller.startReplay(),
+        }),
+        h('button', {
+          class: 'btn',
+          type: 'button',
+          text: '暂停回放',
+          disabled: snapshot.status !== 'replaying',
+          onClick: () => app.controller.pause(),
+        }),
+      ]),
+      h('p', {
+        class: 'muted',
+        style: 'margin:10px 0 0;font-size:12px',
+        text: '支持直接拖放 .stratify.json 文件至本卡片导入。导入先校验 schemaVersion、RunConfig 与权威快照 stateHash；校验失败绝不污染当前实验。回放仅消费日志中的 selectedAction，不发起任何外部模型请求。',
+      }),
+    ],
+    { class: 'card-lead dropzone-card' },
+  );
+
+  importCard.addEventListener('dragover', (event) => {
+    event.preventDefault();
+    importCard.classList.add('is-drop-active');
+  });
+  importCard.addEventListener('dragleave', () => {
+    importCard.classList.remove('is-drop-active');
+  });
+  importCard.addEventListener('drop', (event) => {
+    event.preventDefault();
+    importCard.classList.remove('is-drop-active');
+    const file = event.dataTransfer?.files?.[0];
+    if (file !== undefined) {
+      void app.importFile(file);
+    }
+  });
+
   append(root, [
     h('div', { class: 'span-12' }, [
       snapshot.replay === null
         ? null
         : h('div', { class: 'replay-banner', style: 'margin-bottom:10px' }, [
+            icon('film', 14),
             h('strong', { text: `回放模式：${snapshot.replay.mode}` }),
             h('span', {
               text: ` · 原始策略 ${snapshot.replay.policyVersion} · 起点 tick ${snapshot.replay.fromTick} · 核心失效回退 replay_invalid=${snapshot.replay.replayInvalid}`,
             }),
           ]),
       provenanceBanner,
-      card('离线归档导入、逐帧回放与双宇宙基准绑定', [
-        h('div', { class: 'actions-row' }, [
-          h('button', {
-            class: 'btn btn-primary',
-            type: 'button',
-            text: '导出完整 Bundle',
-            disabled: snapshot.runId === null,
-            onClick: () => app.downloadBundle(),
-          }),
-          h('label', { class: 'btn', for: 'replay-file', text: '导入并载入回放' }),
-          fileInput,
-          h('label', {
-            class: 'btn',
-            for: 'compare-only-file',
-            text: '导入对照基准（不覆盖）',
-          }),
-          compareFileInput,
-          h('button', {
-            class: 'btn',
-            type: 'button',
-            text: '锁定当前为基准',
-            disabled: snapshot.runId === null,
-            onClick: () => app.pinCurrentAsBaseline(),
-          }),
-          h('button', {
-            class: 'btn',
-            type: 'button',
-            text: '从头回放',
-            disabled: snapshot.replay === null,
-            onClick: () => app.controller.startReplay(),
-          }),
-          h('button', {
-            class: 'btn',
-            type: 'button',
-            text: '暂停回放',
-            disabled: snapshot.status !== 'replaying',
-            onClick: () => app.controller.pause(),
-          }),
-        ]),
-        h('p', {
-          class: 'muted',
-          style: 'margin:10px 0 4px',
-          text: '导入先校验 schemaVersion、RunConfig 与权威快照 stateHash；校验失败绝不污染当前实验。回放仅消费日志中的 selectedAction，不发起任何外部模型请求。',
-        }),
-        h('div', { class: 'actions-row' }, [
-          badge('描述性差异（无 30 种子配对波动区间，不作结构显著性推断）', 'warn'),
-        ]),
-      ]),
+      importCard,
     ]),
     h('div', { class: 'span-6' }, [
       card(
@@ -135,9 +162,7 @@ export function renderReplay(root: HTMLElement, app: StratifyApp): void {
             snapshot.endReason,
           ),
         ],
-        {
-          subtitle: '浏览器本地权威状态；未上传云端',
-        },
+        { subtitle: '浏览器本地权威状态；未上传云端' },
       ),
     ]),
     h('div', { class: 'span-6' }, [
@@ -147,7 +172,8 @@ export function renderReplay(root: HTMLElement, app: StratifyApp): void {
           reference === null
             ? h('p', {
                 class: 'muted',
-                text: '尚未绑定对照基准。可点击上方「锁定当前实验为基准」、在沙盒执行「🌿 微扰分叉」，或从外部导入 Bundle。',
+                style: 'font-size:13px;margin:0',
+                text: '尚未绑定对照基准。可点击上方「锁定当前为基准」、在生态场执行「微扰分叉」，或从外部导入 Bundle。',
               })
             : bundleSummary(
                 reference.runId,
@@ -164,9 +190,21 @@ export function renderReplay(root: HTMLElement, app: StratifyApp): void {
       ),
     ]),
     h('div', { class: 'span-12' }, [
-      card('双宇宙配对审计与并排指标矩阵（描述性）', [comparisonAudit(app, reference)], {
-        subtitle: '自动核对配置叶子差异、种子配对与首次轨迹分叉 Tick',
-      }),
+      card(
+        '双宇宙配对审计与并排指标矩阵',
+        [
+          h('div', { class: 'guardrail-strip', style: 'margin-bottom:12px' }, [
+            icon('alert-triangle', 14),
+            h('span', {
+              text: '描述性差异（无 30 种子配对波动区间，不作结构显著性推断）',
+            }),
+          ]),
+          comparisonAudit(app, reference),
+        ],
+        {
+          subtitle: '自动核对配置叶子差异、种子配对与首次轨迹分叉 Tick',
+        },
+      ),
     ]),
     reference !== null && snapshot.stats.length > 0 && reference.stats.length > 0
       ? h('div', { class: 'span-6' }, [
@@ -206,11 +244,10 @@ function batchForestSection(app: StratifyApp, fileInput: HTMLElement): HTMLEleme
   const summary: PairedBatchForestSummary | null = app.batchForestSummary;
   return h('div', {}, [
     h('div', { class: 'actions-row', style: 'margin-bottom:10px' }, [
-      h('label', {
-        class: 'btn',
-        for: 'batch-forest-file',
-        text: '📈 导入配对批次摘要 JSON (Forest Plot)',
-      }),
+      h('label', { class: 'btn', for: 'batch-forest-file' }, [
+        icon('upload', 13),
+        h('span', { text: '导入配对批次摘要 JSON (Forest Plot)' }),
+      ]),
       fileInput,
       summary !== null
         ? h('button', {
@@ -227,7 +264,7 @@ function batchForestSection(app: StratifyApp, fileInput: HTMLElement): HTMLEleme
     summary === null
       ? h('p', {
           class: 'muted',
-          style: 'margin:0',
+          style: 'margin:0;font-size:12px',
           text: '支持导入包含 { title, pairedSeeds, metrics: [{ metric, estimate, ciLow, ciHigh }] } 的离线批跑配对对比结果。单次浏览器双世界对比不渲染显著性置信区间。',
         })
       : summary.eligibleForInference
@@ -274,12 +311,12 @@ function overlayChart(
     [
       {
         label: `当前 A (${label})`,
-        color: 'var(--accent)',
+        color: 'var(--now-ink)',
         points: sA.map((r) => ({ x: r.tick + 1, y: r[key] })),
       },
       {
         label: `基准 B (${label})`,
-        color: 'var(--gold)',
+        color: 'var(--c2)',
         points: sB.map((r) => ({ x: r.tick + 1, y: r[key] })),
         dashed: true,
       },
@@ -370,7 +407,7 @@ function comparisonAudit(app: StratifyApp, imported: WebRunBundle | null): HTMLE
     );
   }
 
-  const rows: (readonly [string, string, string, string])[] = [];
+  const rows: (readonly [string, Child, Child, Child])[] = [];
   const add = (
     label: string,
     a: number | null | undefined,
@@ -379,7 +416,7 @@ function comparisonAudit(app: StratifyApp, imported: WebRunBundle | null): HTMLE
   ) => {
     const fmt = (v: number | null | undefined) =>
       v === null || v === undefined ? '—' : percent ? formatPercent(v) : formatNumber(v);
-    let deltaText = '—';
+    let deltaCell: Child = h('span', { class: 'mono muted', text: '—' });
     if (
       a !== null &&
       a !== undefined &&
@@ -390,9 +427,25 @@ function comparisonAudit(app: StratifyApp, imported: WebRunBundle | null): HTMLE
     ) {
       const diff = a - b;
       const sign = diff >= 0 ? '+' : '';
-      deltaText = percent ? `${sign}${(diff * 100).toFixed(1)}pp` : `${sign}${formatNumber(diff)}`;
+      const txt = percent ? `${sign}${(diff * 100).toFixed(1)}pp` : `${sign}${formatNumber(diff)}`;
+      const dir = Math.abs(diff) < 1e-9 ? 'flat' : diff > 0 ? 'up' : 'down';
+      const magPct = Math.min(100, Math.round(Math.abs(diff) * (percent ? 200 : 100)));
+      deltaCell = h('span', { class: 'delta-cell mono' }, [
+        directionGlyph(dir, 8),
+        h('span', { text: txt }),
+        dir === 'flat'
+          ? null
+          : h('span', { class: 'delta-mag-track' }, [
+              h('i', { style: `width:${Math.max(4, magPct)}%` }),
+            ]),
+      ]);
     }
-    rows.push([label, fmt(a), fmt(b), deltaText]);
+    rows.push([
+      label,
+      h('span', { class: 'mono', text: fmt(a) }),
+      h('span', { class: 'mono', text: fmt(b) }),
+      deltaCell,
+    ]);
   };
 
   add('财富基尼 Gini', current?.gini, other?.gini);
@@ -404,14 +457,34 @@ function comparisonAudit(app: StratifyApp, imported: WebRunBundle | null): HTMLE
   add('存活人口 alive', current?.aliveCount, other?.aliveCount);
   add('网络连边数 edgeCount', current?.edgeCount, other?.edgeCount);
 
+  const canAdvanceFork =
+    imported !== null &&
+    snap.forkProvenance !== null &&
+    (snap.status === 'paused' || snap.status === 'ready') &&
+    snap.tick < snap.totalTicks &&
+    auditBadges.some((b) => (b.textContent ?? '').includes('完全重合'));
+
   return h('div', {}, [
     auditBadges.length > 0
-      ? h('div', { class: 'actions-row', style: 'margin-bottom:10px' }, auditBadges)
+      ? h('div', { class: 'actions-row', style: 'margin-bottom:10px' }, [
+          ...auditBadges,
+          canAdvanceFork
+            ? h(
+                'button',
+                {
+                  class: 'btn btn-sm btn-primary',
+                  type: 'button',
+                  onClick: () => void app.stepDecision(),
+                },
+                [icon('fast-forward', 12), h('span', { text: '推进决策步观察分叉' })],
+              )
+            : null,
+        ])
       : null,
     table(['核心指标', '当前宇宙 A', '对照基准 B', '差值 (A − B)'], rows),
     h('p', {
       class: 'muted',
-      style: 'margin:8px 0 0',
+      style: 'margin:8px 0 0;font-size:12px',
       text:
         imported === null
           ? '绑定或导入一个对照 Bundle 后自动计算双世界差值与首次偏离时刻。'

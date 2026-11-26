@@ -4,6 +4,7 @@ import {
   type LifeTimelinePoint,
 } from '../../app/view-model.js';
 import { h } from '../dom.js';
+import { stratumPatternUrl } from '../strata/lithology.js';
 import { svgEl } from './core.js';
 
 export function renderAccumulationAnatomy(anatomy: AgentMechanismAnatomy): HTMLElement {
@@ -54,7 +55,7 @@ export function renderAccumulationAnatomy(anatomy: AgentMechanismAnatomy): HTMLE
 export function renderAscentWaterfall(anatomy: AgentMechanismAnatomy): HTMLElement {
   if (!anatomy.canAscendFurther) {
     return h('div', { class: 'anatomy-block' }, [
-      h('span', { class: 'muted', text: '已处最高阶层，无更高升阶门槛。' }),
+      h('span', { class: 'muted', text: '已处最高地层（C4 金矿脉），无更高升阶门槛。' }),
     ]);
   }
   const total = Math.max(1e-6, anatomy.ascendTotalRequired);
@@ -78,7 +79,7 @@ export function renderAscentWaterfall(anatomy: AgentMechanismAnatomy): HTMLEleme
       'div',
       {
         class: 'waterfall-track',
-        title: '蓝色=跨越费 | 青色=持有裕度 | 琥珀=稀缺壁垒 | 竖线=当前财富',
+        title: '灰岩蓝=跨越费 | 粉砂绿=持有裕度 | 金矿赭=稀缺壁垒 | 勘探橙竖线=当前财富',
       },
       [
         h('div', { class: 'waterfall-seg seg-cost', style: `width:${costPct.toFixed(1)}%` }),
@@ -99,14 +100,139 @@ export function renderAscentWaterfall(anatomy: AgentMechanismAnatomy): HTMLEleme
   ]);
 }
 
+/**
+ * 个体「岩芯条」（Drill Core Strip）：
+ * 将个体一生经历的阶级转化为带矿物色 + 岩性纹理的水平钻孔岩芯段，
+ * 并在阶层跃迁时刻刻画垂直层理线与事件标记。
+ */
+export function renderDrillCoreStrip(
+  points: readonly LifeTimelinePoint[],
+  maxTick: number,
+  currentClassIndex: number,
+  options: { readonly width?: number; readonly height?: number; readonly compact?: boolean } = {},
+): HTMLElement {
+  const width = options.width ?? 296;
+  const height = options.height ?? 44;
+  const spanX = Math.max(1, maxTick);
+  const svg = svgEl('svg', {
+    viewBox: `0 0 ${width} ${height}`,
+    preserveAspectRatio: 'none',
+    class: 'drill-core-svg',
+    role: 'img',
+    'aria-label': '个体阶层岩芯条',
+  });
+
+  // 合并同阶级连续区间为水平岩芯段
+  const segments: { startTick: number; endTick: number; classIndex: number }[] = [];
+  if (points.length === 0) {
+    segments.push({ startTick: 0, endTick: spanX, classIndex: currentClassIndex });
+  } else {
+    let segStart = 0;
+    let segClass = points[0]!.classIndex;
+    for (let i = 1; i < points.length; i += 1) {
+      const p = points[i]!;
+      if (p.classIndex !== segClass) {
+        segments.push({ startTick: segStart, endTick: p.tick, classIndex: segClass });
+        segStart = p.tick;
+        segClass = p.classIndex;
+      }
+    }
+    segments.push({ startTick: segStart, endTick: spanX, classIndex: segClass });
+  }
+
+  const xOf = (t: number): number => Math.min(width, Math.max(0, (t / spanX) * width));
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!;
+    const x0 = xOf(seg.startTick);
+    const x1 = xOf(seg.endTick);
+    const w = Math.max(2, x1 - x0);
+    const c = Math.max(0, Math.min(4, seg.classIndex));
+    svg.append(
+      svgEl('rect', {
+        x: x0.toFixed(1),
+        y: 0,
+        width: w.toFixed(1),
+        height,
+        fill: `var(--c${c})`,
+        'fill-opacity': 0.42,
+      }),
+      svgEl('rect', {
+        x: x0.toFixed(1),
+        y: 0,
+        width: w.toFixed(1),
+        height,
+        fill: stratumPatternUrl(c),
+      }),
+    );
+    if (i > 0) {
+      svg.append(
+        svgEl('line', {
+          x1: x0.toFixed(1),
+          x2: x0.toFixed(1),
+          y1: 0,
+          y2: height,
+          stroke: 'var(--ink-1)',
+          'stroke-width': 1.4,
+        }),
+      );
+    }
+  }
+
+  // 事件刻点（底部 6px 刻度）
+  for (const p of points) {
+    if (p.kind === 'born') continue;
+    const x = xOf(p.tick);
+    const color =
+      p.kind === 'ascend'
+        ? 'var(--ink-1)'
+        : p.kind === 'descend'
+          ? 'var(--now-ink)'
+          : p.kind === 'died'
+            ? 'var(--danger)'
+            : 'var(--c3)';
+    const marker = svgEl('rect', {
+      x: (x - 1.2).toFixed(1),
+      y: p.kind === 'ascend' ? 2 : height - 8,
+      width: 2.4,
+      height: 6,
+      fill: color,
+    });
+    marker.append(svgEl('title', {}, `t${p.tick} · ${p.label}`));
+    svg.append(marker);
+  }
+
+  // 最近一次跃迁注记
+  const lastMove = [...points]
+    .reverse()
+    .find((p) => p.kind === 'ascend' || p.kind === 'descend' || p.kind === 'died');
+  const midLabel =
+    lastMove === undefined
+      ? `C${currentClassIndex}`
+      : lastMove.kind === 'ascend'
+        ? `跨越 C${lastMove.classIndex} · t ${lastMove.tick}`
+        : lastMove.kind === 'descend'
+          ? `跌落 C${lastMove.classIndex} · t ${lastMove.tick}`
+          : `离世 · t ${lastMove.tick}`;
+
+  return h('div', { class: `corestrip ${options.compact ? 'corestrip-compact' : ''}`.trim() }, [
+    svg,
+    h('div', { class: 'corestrip-axis mono' }, [
+      h('span', { text: 't 0' }),
+      h('span', { text: midLabel }),
+      h('span', { text: `t ${maxTick.toLocaleString()}` }),
+    ]),
+  ]);
+}
+
 export function renderLifeTrajectoryStrip(
   points: readonly LifeTimelinePoint[],
   maxTick: number,
   classCount = 5,
 ): SVGSVGElement {
   const width = 460;
-  const height = 82;
-  const left = 26;
+  const height = 86;
+  const left = 28;
   const right = width - 12;
   const top = 10;
   const bottom = height - 18;
@@ -118,18 +244,19 @@ export function renderLifeTrajectoryStrip(
     'aria-label': '个体人生阶梯轨迹带',
   });
 
+  const bandStep = (bottom - top) / Math.max(1, classCount - 1);
   for (let c = 0; c < classCount; c += 1) {
-    const y = bottom - (c / Math.max(1, classCount - 1)) * (bottom - top);
+    const y = bottom - c * bandStep;
     svg.append(
       svgEl('line', {
         x1: left,
         y1: y,
         x2: right,
         y2: y,
-        stroke: 'var(--border-subtle)',
+        stroke: 'var(--rule)',
         'stroke-width': 1,
       }),
-      svgEl('text', { x: left - 4, y: y + 3, 'text-anchor': 'end', class: 'chart-axis' }, `C${c}`),
+      svgEl('text', { x: left - 5, y: y + 3, 'text-anchor': 'end', class: 'chart-axis' }, `C${c}`),
     );
   }
 
@@ -137,8 +264,7 @@ export function renderLifeTrajectoryStrip(
 
   const xOfTick = (t: number): number =>
     left + Math.min(1, Math.max(0, t / spanX)) * (right - left);
-  const yOfClass = (c: number): number =>
-    bottom - (c / Math.max(1, classCount - 1)) * (bottom - top);
+  const yOfClass = (c: number): number => bottom - c * bandStep;
 
   const pathParts: string[] = [];
   for (let i = 0; i < points.length; i += 1) {
@@ -159,7 +285,7 @@ export function renderLifeTrajectoryStrip(
     svgEl('path', {
       d: pathParts.join(' '),
       fill: 'none',
-      stroke: 'var(--accent)',
+      stroke: 'var(--ink-1)',
       'stroke-width': 1.8,
     }),
   );
@@ -170,15 +296,22 @@ export function renderLifeTrajectoryStrip(
     const y = yOfClass(p.classIndex);
     const color =
       p.kind === 'ascend'
-        ? 'var(--action-ascend)'
+        ? `var(--c${Math.min(4, p.classIndex)})`
         : p.kind === 'descend'
-          ? 'var(--action-descend)'
+          ? 'var(--now-ink)'
           : p.kind === 'compete_win'
             ? 'var(--ok)'
             : p.kind === 'died'
               ? 'var(--danger)'
-              : 'var(--action-compete)';
-    const dot = svgEl('circle', { cx: x, cy: y, r: 3.2, fill: color });
+              : 'var(--c3)';
+    const dot = svgEl('circle', {
+      cx: x,
+      cy: y,
+      r: 3.3,
+      fill: color,
+      stroke: 'var(--surface)',
+      'stroke-width': 1,
+    });
     dot.append(svgEl('title', {}, `t${p.tick} · ${p.label}`));
     svg.append(dot);
   }

@@ -1,5 +1,6 @@
 import { IdbRunStore } from '../../app/idb-store.js';
 import { detectRuntimeAuthority } from '../../app/view-model.js';
+import { icon } from '../components/icon.js';
 import { CLAIMS } from '../copy/claims.js';
 import { append, badge, card, h, table } from '../dom.js';
 import type { StratifyApp } from '../app.js';
@@ -11,10 +12,10 @@ export function renderManager(root: HTMLElement, app: StratifyApp): void {
 
   const storageText = h('p', {
     class: 'muted',
-    style: 'margin:0',
+    style: 'margin:0;font-size:12px',
     text: '正在估算浏览器存储配额…',
   });
-  const quotaFill = h('div', { class: 'prob-fill', style: 'width:0%' });
+  const quotaFill = h('div', { class: 'hair-fill', style: 'width:0%;background:var(--ink-1)' });
 
   if (typeof navigator !== 'undefined' && navigator.storage?.estimate !== undefined) {
     void navigator.storage
@@ -68,8 +69,9 @@ export function renderManager(root: HTMLElement, app: StratifyApp): void {
 
   append(root, [
     !idbAvailable
-      ? h('div', { class: 'span-12 notice notice-warn' }, [
-          h('strong', { text: '⚠ IndexedDB 不可用：' }),
+      ? h('div', { class: 'span-12 notice notice-warn actions-row' }, [
+          icon('alert-triangle', 14),
+          h('strong', { text: 'IndexedDB 不可用：' }),
           h('span', {
             text: '刷新或关闭标签页将丢失当前内存中的实验数据，请及时导出完整 JSON Bundle。',
           }),
@@ -86,11 +88,13 @@ export function renderManager(root: HTMLElement, app: StratifyApp): void {
             h('span', { class: 'muted', text: ' · 仅本地权威 · 未上传云端' }),
           ]),
           h('dt', { text: 'configHash' }),
-          h('dd', { text: snapshot.configHash ?? '—' }),
+          h('dd', {}, [copyableHashCell(app, snapshot.configHash, 'configHash')]),
           h('dt', { text: 'paramsHash' }),
-          h('dd', { text: snapshot.paramsHash ?? '—' }),
+          h('dd', {}, [copyableHashCell(app, snapshot.paramsHash, 'paramsHash')]),
           h('dt', { text: 'initialPopulationHash' }),
-          h('dd', { text: snapshot.initialPopulationHash ?? '—' }),
+          h('dd', {}, [
+            copyableHashCell(app, snapshot.initialPopulationHash, 'initialPopulationHash'),
+          ]),
           h('dt', { text: '内存决策日志' }),
           h('dd', {
             text: snapshot.decisionsTruncated
@@ -140,12 +144,14 @@ export function renderManager(root: HTMLElement, app: StratifyApp): void {
               }),
             ]),
       ]),
+      h('div', { style: 'height:16px' }),
       card(
         '本地实验注册表（IndexedDB v3 分块快表）',
         [
           app.recentRuns.length === 0
             ? h('p', {
                 class: 'muted',
+                style: 'font-size:12px',
                 text: '暂无本地保存记录。实验运行或完成时会自动按分块写入 IndexedDB。',
               })
             : table(['runId', '状态', '进度', 'seed', '策略', '分块计数', '操作'], runRows),
@@ -162,32 +168,33 @@ export function renderManager(root: HTMLElement, app: StratifyApp): void {
       ),
     ]),
     h('div', { class: 'span-4' }, [
-      card('存储健康与视觉主题', [
+      card('存储健康与观测主题', [
         storageText,
-        h('div', { class: 'prob-track', style: 'margin:8px 0 14px' }, [quotaFill]),
+        h('div', { class: 'hair-track', style: 'margin:8px 0 14px' }, [quotaFill]),
         h('div', { class: 'field' }, [
-          h('label', { class: 'field-label', text: '精密观测站主题 (Theme)' }),
-          h('div', { class: 'actions-row' }, [
+          h('label', { class: 'field-label', text: '地层观测台主题' }),
+          h('div', { class: 'segmented', role: 'group', ariaLabel: '视觉主题' }, [
             h('button', {
-              class: `btn ${app.theme === 'paper' ? 'btn-primary' : ''}`.trim(),
               type: 'button',
-              text: 'Editorial Paper (暖纸)',
+              ariaPressed: String(app.theme === 'paper'),
+              text: '石灰岩 (Limestone)',
               onClick: () => app.setTheme('paper'),
             }),
             h('button', {
-              class: `btn ${app.theme === 'obsidian' ? 'btn-primary' : ''}`.trim(),
               type: 'button',
-              text: 'Graphite Dark (暗房)',
+              ariaPressed: String(app.theme === 'obsidian'),
+              text: '玄武岩 (Basalt)',
               onClick: () => app.setTheme('obsidian'),
             }),
           ]),
         ]),
         h('p', {
           class: 'muted',
-          style: 'margin:10px 0 0',
+          style: 'margin:10px 0 0;font-size:12px',
           text: '主题偏好保存在 localStorage；真实 Jev API Key 永不落盘。',
         }),
       ]),
+      h('div', { style: 'height:16px' }),
       card('协议版本与运行时权威边界', [
         h('dl', { class: 'detail-list' }, [
           h('dt', { text: '规则版本' }),
@@ -201,12 +208,28 @@ export function renderManager(root: HTMLElement, app: StratifyApp): void {
         ]),
         h('p', {
           class: 'muted',
-          style: 'margin:10px 0 0',
+          style: 'margin:10px 0 0;font-size:12px',
           text: authority.detail,
         }),
       ]),
     ]),
   ]);
+}
+
+function copyableHashCell(app: StratifyApp, hash: string | null, label: string): HTMLElement {
+  if (hash === null || hash === '') {
+    return h('span', { class: 'muted', text: '—' });
+  }
+  return h('button', {
+    class: 'hash-chip',
+    type: 'button',
+    title: `点击复制完整 ${label}：${hash}`,
+    text: `${hash.slice(0, 26)}…`,
+    onClick: () => {
+      void navigator.clipboard?.writeText(hash).catch(() => undefined);
+      app.toasts.push(`已复制 ${label}: ${hash.slice(0, 18)}…`, 'ok');
+    },
+  });
 }
 
 function shortRunId(runId: string): string {

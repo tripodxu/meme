@@ -11,47 +11,69 @@
   }
 
   .chart-grid line {
-    stroke: var(--border-subtle);
+    stroke: var(--rule);
+    stroke-width: 1;
+  }
+
+  .chart-axis-line {
+    stroke: var(--ink-1);
     stroke-width: 1;
   }
 
   .chart-grid-line {
+    stroke: var(--rule);
     stroke-dasharray: 2 3;
-    opacity: 0.45;
+    opacity: 0.55;
   }
 
   .chart-axis {
-    fill: var(--text-muted);
+    fill: var(--ink-3);
     font-size: 10px;
-    font-family: var(--font-mono);
+    font-family: var(--font-data);
   }
 
   .chart-label {
-    fill: var(--text-secondary);
+    fill: var(--ink-2);
     font-size: 10.5px;
-    font-weight: 500;
+    font-weight: 600;
+    font-family: var(--font-ui);
   }
 
   .chart-direct-label {
     font-size: 10px;
-    font-family: var(--font-mono);
+    font-family: var(--font-data);
     font-weight: 600;
   }
 
   .chart-empty-text {
-    fill: var(--text-muted);
-    font-size: var(--text-sm);
+    fill: var(--ink-3);
+    font-size: var(--t-xs);
+    font-family: var(--font-ui);
+  }
+
+  .chart-win-tag {
+    font-size: 11px;
+    color: var(--ink-3);
+    font-weight: 500;
+  }
+
+  .card-title-line {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 
   .legend {
     display: flex;
     flex-wrap: wrap;
-    gap: 10px;
-    margin-top: 6px;
+    gap: 12px;
+    margin-top: 8px;
     font-size: var(--t-micro);
-    color: var(--text-secondary);
+    color: var(--ink-2);
   }
 
+  .legend > span,
   .legend-item {
     display: inline-flex;
     align-items: center;
@@ -59,18 +81,62 @@
   }
 
   .legend-swatch {
-    width: 10px;
+    width: 12px;
     height: 3px;
-    border-radius: 2px;
+    border-radius: 1px;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+
+  .legend-lith-swatch {
+    width: 14px;
+    height: 10px;
+    display: inline-block;
+    flex-shrink: 0;
+    border: 1px solid var(--rule-2);
   }
 
   .chart-frame-def {
-    margin-top: 6px;
+    margin-top: 8px;
     padding: 8px 10px;
-    border-radius: var(--radius-xs);
-    background: var(--bg-panel-subtle);
-    border: 1px solid var(--border-subtle);
-    font-size: var(--t-micro);
-    color: var(--text-secondary);
+    border-radius: var(--r);
+    background: var(--sunken);
+    border: 1px solid var(--rule);
+    font-size: var(--t-xs);
+    color: var(--ink-2);
+    line-height: 1.5;
+  }
+
+  .sparkline {
+    display: block;
+    width: 132px;
+    height: 32px;
+    flex-shrink: 0;
+  }
+
+  /* 钻孔岩芯条 */
+  .corestrip {
+    margin: 10px 0 8px;
+  }
+
+  .drill-core-svg {
+    display: block;
+    width: 100%;
+    height: 44px;
+    border: 1px solid var(--rule-2);
+    background: var(--sunken);
+  }
+
+  .corestrip-compact .drill-core-svg {
+    height: 38px;
+  }
+
+  .corestrip-axis {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 4px;
+    font-size: 10px;
+    color: var(--ink-3);
   }
 }

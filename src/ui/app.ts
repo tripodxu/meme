@@ -8,7 +8,6 @@ import { IdbRunStore, type StoredRunMeta } from '../app/idb-store.js';
 import { exceedsLiveSuggestion, type BrowserLiveOptions } from '../app/live-policy.js';
 import type { ControllerSnapshot, OfflinePolicyId, WebRunBundle } from '../app/types.js';
 import {
-  buildKpis,
   formatNumber,
   formatTick,
   OVERVIEW_WINDOWS,
@@ -16,12 +15,16 @@ import {
   type PairedBatchForestSummary,
   type WindowKey,
 } from '../app/view-model.js';
+import { hoveredTick } from './charts/crosshair.js';
 import { CommandPalette } from './components/command-palette.js';
-import { confirmDialog } from './components/dialog.js';
+import { DepositionRuler } from './components/deposition-ruler.js';
+import { confirmDialog, showShortcutsDialog } from './components/dialog.js';
 import { icon, type IconName } from './components/icon.js';
-import { ToastStack } from './components/toast.js';
+import { ToastStack, type ToastAction, type ToastTone } from './components/toast.js';
 import { CLAIMS } from './copy/claims.js';
 import { append, badge, clear, h, setTextIfChanged } from './dom.js';
+import { brandMarkSvg, statusGlyph } from './strata/glyph.js';
+import { createSharedLithologySvg } from './strata/lithology.js';
 import {
   persistLastConfigFromDraft,
   persistRecentRunsMeta,
@@ -50,6 +53,7 @@ export type { SurfaceId, TabId } from './state/ui-store.js';
 const RAIL_ITEMS: readonly {
   id: 'field' | TabId;
   label: string;
+  shortcut: string;
   hint: string;
   icon: IconName;
   domId: string;
@@ -58,6 +62,7 @@ const RAIL_ITEMS: readonly {
     id: 'field',
     domId: 'tab-field',
     label: '生态场',
+    shortcut: '1',
     hint: '社会分层生态场与化身博弈 (1 / 0)',
     icon: 'layers',
   },
@@ -65,6 +70,7 @@ const RAIL_ITEMS: readonly {
     id: 'overview',
     domId: 'tab-overview',
     label: '宏观分析',
+    shortcut: '2',
     hint: '结构指纹、窗口曲线与流动流带 (2)',
     icon: 'activity',
   },
@@ -72,6 +78,7 @@ const RAIL_ITEMS: readonly {
     id: 'inspector',
     domId: 'tab-inspector',
     label: '个体',
+    shortcut: '3',
     hint: '花名册、决策 X 光与复式账本 (3)',
     icon: 'users',
   },
@@ -79,6 +86,7 @@ const RAIL_ITEMS: readonly {
     id: 'setup',
     domId: 'tab-setup',
     label: '实验台',
+    shortcut: '4',
     hint: '11 套预设、七维参数与成本预检 (4)',
     icon: 'sliders',
   },
@@ -86,6 +94,7 @@ const RAIL_ITEMS: readonly {
     id: 'replay',
     domId: 'tab-replay',
     label: '归档',
+    shortcut: '5',
     hint: '双宇宙对比、回放、森林图与本地存储 (5)',
     icon: 'archive',
   },
@@ -115,15 +124,18 @@ const STATUS_TEXT: Record<ControllerSnapshot['status'], string> = {
 };
 
 interface ShellRefs {
+  readonly hudSeed: HTMLElement;
+  readonly hudCalib: HTMLElement;
   readonly statusBeacon: HTMLElement;
+  readonly statusIconHost: HTMLElement;
   readonly statusLabel: HTMLElement;
   readonly extraStatusHost: HTMLElement;
-  readonly progressFill: HTMLElement;
-  readonly snapDotsHost: HTMLElement;
+  readonly depositionRuler: DepositionRuler;
   readonly snapPopoverBtn: HTMLButtonElement;
   readonly snapPopoverMenu: HTMLElement;
   readonly winButtons: ReadonlyMap<WindowKey, HTMLButtonElement>;
   readonly btnStart: HTMLButtonElement;
+  readonly btnStartText: HTMLElement;
   readonly btnPause: HTMLButtonElement;
   readonly btnStep: HTMLButtonElement;
   readonly btnCycle: HTMLButtonElement;
@@ -131,16 +143,25 @@ interface ShellRefs {
   readonly btnReset: HTMLButtonElement;
   readonly btnTheme: HTMLButtonElement;
   readonly speedButtons: ReadonlyMap<number, HTMLButtonElement>;
-  readonly hudPolicy: HTMLElement;
+  readonly footerPolicy: HTMLElement;
   readonly railButtons: ReadonlyMap<string, HTMLButtonElement>;
   readonly noticeHost: HTMLElement;
   readonly sandboxHost: HTMLElement;
   readonly inspectorHost: HTMLElement;
   readonly setupHost: HTMLElement;
   readonly dynamicTabHost: HTMLElement;
-  readonly footerGini: HTMLElement;
   readonly footerConfig: HTMLButtonElement;
   readonly footerPop: HTMLButtonElement;
+}
+
+function resetViewportScroll(): void {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.scrollTo === 'function' &&
+    (typeof navigator === 'undefined' || !/jsdom/i.test(navigator.userAgent))
+  ) {
+    window.scrollTo(0, 0);
+  }
 }
 
 export class StratifyApp {
@@ -333,6 +354,7 @@ export class StratifyApp {
   private renderedDynamicTab: TabId | null = null;
   private renderQueued = false;
   private keyboardBound = false;
+  private popoversBound = false;
   private snapshot: ControllerSnapshot;
 
   constructor() {
@@ -364,6 +386,7 @@ export class StratifyApp {
     this.buildPersistentShell(root);
     root.append(this.toasts.el);
     this.bindKeyboard();
+    this.bindPopoverDismissal();
     // 默认首屏进入生态场；仅在未自定义草稿时预备默认生态场状态，且不启用阻断自动运行的手动托管
     if (this.controller.snapshot().status === 'idle') {
       const prepared = this.controller.prepare(
@@ -434,16 +457,26 @@ export class StratifyApp {
   }
 
   private buildPersistentShell(root: HTMLElement): void {
-    const statusBeacon = h('span', { class: 'status-beacon', data: { status: 'idle' } });
-    const statusDot = h('span', { class: 'status-dot' });
-    const statusLabel = h('span', { text: '' });
-    statusBeacon.append(statusDot, statusLabel);
+    const sharedDefs = createSharedLithologySvg();
+
+    const hudSeed = h('span', { class: 'mono hud-seed', text: this.draftSeed });
+    const hudCalib = h('span', { class: 'hud-calib', data: { calibrated: 'false' } });
+
+    const statusIconHost = h('span', { class: 'status-icon-host' }, [statusGlyph('idle', 12)]);
+    const statusLabel = h('span', { class: 'mono', text: '' });
+    const statusBeacon = h('span', { class: 'status-beacon', data: { status: 'idle' } }, [
+      statusIconHost,
+      statusLabel,
+    ]);
     const extraStatusHost = h('span', { class: 'actions-row' });
 
+    const btnStartText = h('span', { text: '开始' });
+    const spaceKbd = h('kbd', { text: 'Space' });
+    spaceKbd.setAttribute('aria-hidden', 'true');
     const btnStart = h(
       'button',
       {
-        class: 'btn btn-primary btn-sm',
+        class: 'btn btn-run',
         type: 'button',
         title: '开始/继续（快捷键 Space）',
         onClick: () => {
@@ -456,52 +489,60 @@ export class StratifyApp {
           }
         },
       },
-      [icon('play', 12), h('span', { text: '开始' })],
+      [icon('play', 13), btnStartText, spaceKbd],
     ) as HTMLButtonElement;
 
     const btnPause = h(
       'button',
       {
-        class: 'btn btn-sm',
+        class: 'btn',
         type: 'button',
         onClick: () => this.controller.pause(),
       },
-      [icon('pause', 12), h('span', { text: '暂停' })],
+      [icon('pause', 13), h('span', { text: '暂停' })],
     ) as HTMLButtonElement;
 
-    const btnStep = h('button', {
-      class: 'btn btn-sm hud-step-extra',
-      type: 'button',
-      text: '+1',
-      title: '推进 1 个 tick（快捷键 N）',
-      onClick: () => this.step(),
-    }) as HTMLButtonElement;
+    const btnStep = h(
+      'button',
+      {
+        class: 'btn hud-step-extra',
+        type: 'button',
+        title: '推进 1 个 tick（快捷键 N）',
+        onClick: () => this.step(),
+      },
+      [icon('step-forward', 13), h('span', { text: '+1' })],
+    ) as HTMLButtonElement;
 
-    const btnCycle = h('button', {
-      class: 'btn btn-sm hud-step-extra',
-      type: 'button',
-      text: '决策步',
-      title: '推进至下一个决策周期',
-      onClick: () => void this.stepDecision(),
-    }) as HTMLButtonElement;
+    const btnCycle = h(
+      'button',
+      {
+        class: 'btn hud-step-extra',
+        type: 'button',
+        title: '推进至下一个决策周期',
+        onClick: () => void this.stepDecision(),
+      },
+      [icon('fast-forward', 13), h('span', { text: '决策步' })],
+    ) as HTMLButtonElement;
 
     const btnStop = h(
       'button',
       {
-        class: 'btn btn-danger btn-sm',
+        class: 'btn btn-icon',
         type: 'button',
         title: '停止运行',
+        ariaLabel: '停止运行',
         onClick: () => this.controller.stop(),
       },
-      [icon('square', 11)],
+      [icon('square', 12)],
     ) as HTMLButtonElement;
 
     const btnReset = h(
       'button',
       {
-        class: 'btn btn-ghost btn-sm',
+        class: 'btn btn-icon',
         type: 'button',
         title: '重置世界',
+        ariaLabel: '重置世界',
         onClick: () => {
           this.controller.reset();
           if (this.surface === 'testbench') {
@@ -510,7 +551,7 @@ export class StratifyApp {
           this.render(true);
         },
       },
-      [icon('rotate-ccw', 12)],
+      [icon('rotate-ccw', 13)],
     ) as HTMLButtonElement;
 
     const speedButtons = new Map<number, HTMLButtonElement>();
@@ -518,7 +559,7 @@ export class StratifyApp {
     for (const spd of [1, 5, 20, 0]) {
       const btn = h('button', {
         type: 'button',
-        text: spd === 0 ? 'Max' : `${spd}x`,
+        text: spd === 0 ? 'Max' : `${spd}×`,
         ariaPressed: String(this.speed === spd),
         onClick: () => this.setSpeed(spd),
       }) as HTMLButtonElement;
@@ -531,52 +572,50 @@ export class StratifyApp {
       btnPause,
       btnStep,
       btnCycle,
+      h('span', { class: 'transport-div' }),
       btnStop,
       btnReset,
       speedGroup,
     ]);
 
-    const hudPolicy = h('span', { class: 'hud-policy-pill' });
-
     const btnPalette = h(
       'button',
       {
-        class: 'btn btn-ghost btn-sm',
+        class: 'btn btn-ghost btn-sm hud-kbd-btn',
         type: 'button',
-        title: '打开命令面板 (⌘K / Ctrl+K)',
+        title: '打开命令面板 (Ctrl+K / ⌘K)',
         ariaLabel: '命令面板',
         onClick: () => this.openCommandPalette(),
       },
-      [icon('command', 13)],
+      [h('kbd', { text: 'Ctrl K' })],
     );
 
     const btnTheme = h(
       'button',
       {
-        class: 'btn btn-ghost btn-sm',
+        class: 'btn btn-ghost btn-icon',
         type: 'button',
-        title: '切换暖纸/石墨暗房主题',
+        title: '切换石灰岩 / 玄武岩主题',
+        ariaLabel: '切换石灰岩或玄武岩主题',
         onClick: () => this.setTheme(this.theme === 'obsidian' ? 'paper' : 'obsidian'),
       },
-      [icon(this.theme === 'obsidian' ? 'sun' : 'moon', 13)],
+      [icon(this.theme === 'obsidian' ? 'sun' : 'moon', 14)],
     ) as HTMLButtonElement;
 
     const header = h('header', { class: 'command-hud' }, [
       h('div', { class: 'hud-left' }, [
-        h('div', { class: 'brand' }, [
-          h('div', { class: 'brand-mark', text: 'S' }),
-          h('h1', { text: 'Stratify' }),
-        ]),
-        statusBeacon,
-        extraStatusHost,
+        h('div', { class: 'brand' }, [brandMarkSvg(22), h('h1', { text: 'Stratify' })]),
+        h('div', { class: 'hud-dossier' }, [hudSeed, h('span', { class: 'hud-sep' }), hudCalib]),
       ]),
       h('div', { class: 'hud-center' }, [transport]),
-      h('div', { class: 'hud-right' }, [hudPolicy, btnPalette, btnTheme]),
+      h('div', { class: 'hud-right' }, [statusBeacon, extraStatusHost, btnPalette, btnTheme]),
     ]);
 
     const railButtons = new Map<string, HTMLButtonElement>();
     const navRail = h('nav', { class: 'nav-rail', role: 'tablist', ariaLabel: '主工作区导航' });
     for (const item of RAIL_ITEMS) {
+      const kbdEl = h('kbd', { text: item.shortcut });
+      kbdEl.setAttribute('aria-hidden', 'true');
       const btn = h(
         'button',
         {
@@ -591,7 +630,7 @@ export class StratifyApp {
             else this.setTab(item.id);
           },
         },
-        [icon(item.icon, 16), h('span', { class: 'rail-label', text: item.label })],
+        [icon(item.icon, 17), h('span', { class: 'rail-label', text: item.label }), kbdEl],
       ) as HTMLButtonElement;
       railButtons.set(item.id, btn);
       navRail.append(btn);
@@ -618,7 +657,7 @@ export class StratifyApp {
 
     const shellBody = h('div', { class: 'shell-body' }, [navRail, main]);
 
-    // 底部精密时间轴 & 审计状态栏
+    // 底部招牌组件：沉积时间尺（Deposition Ruler）与审计指纹
     const winButtons = new Map<WindowKey, HTMLButtonElement>();
     const winBar = h('div', { class: 'timeline-windows', role: 'group', ariaLabel: '观察窗口' });
     for (const spec of OVERVIEW_WINDOWS) {
@@ -637,34 +676,38 @@ export class StratifyApp {
       winBar.append(btn);
     }
 
-    const progressFill = h('div', { class: 'timeline-progress-fill', style: 'width:0%' });
-    const snapDotsHost = h('div', {});
-    const progressTrack = h('div', { class: 'timeline-progress-track', ariaLabel: '实验时间轴' }, [
-      progressFill,
-      snapDotsHost,
-    ]);
+    const depositionRuler = new DepositionRuler({
+      onSelectWindow: (win) => {
+        this.overviewWindow = win;
+        this.render(false);
+      },
+      onJumpSnapshot: (t) => this.jumpToSnapshot(t),
+    });
 
     const snapPopoverMenu = h('div', { class: 'popover-panel', hidden: true });
     const snapPopoverBtn = h('button', {
       class: 'hash-chip',
       type: 'button',
       text: '快照 (0)',
+      ariaHaspopup: 'menu',
+      ariaExpanded: 'false',
       title: '选择并跳转历史周期快照',
       onClick: () => {
         snapPopoverMenu.hidden = !snapPopoverMenu.hidden;
+        snapPopoverBtn.setAttribute('aria-expanded', String(!snapPopoverMenu.hidden));
       },
     }) as HTMLButtonElement;
     const snapWrap = h('div', { class: 'popover-wrap' }, [snapPopoverBtn, snapPopoverMenu]);
 
-    const footerGini = h('span', {});
+    const footerPolicy = h('span', { class: 'timeline-policy-tag' });
     const footerConfig = h('button', {
-      class: 'hash-chip',
+      class: 'hash-chip hash-chip-secondary',
       type: 'button',
       text: 'cfg —',
       onClick: () => copyHashToast(this, this.snapshot.configHash, 'configHash'),
     }) as HTMLButtonElement;
     const footerPop = h('button', {
-      class: 'hash-chip',
+      class: 'hash-chip hash-chip-secondary',
       type: 'button',
       text: 'pop —',
       onClick: () =>
@@ -684,27 +727,33 @@ export class StratifyApp {
         }),
     });
 
-    const footer = h('footer', { class: 'timeline-bar' }, [
-      h('div', { class: 'timeline-track-group' }, [
-        winBar,
-        h('div', { class: 'timeline-scrubber' }, [progressTrack]),
+    const footer = h('footer', { class: 'timeline-bar', ariaLabel: '沉积时间尺与审计栏' }, [
+      winBar,
+      depositionRuler.root,
+      h('div', { class: 'timeline-meta' }, [
         snapWrap,
+        footerPolicy,
+        footerConfig,
+        footerPop,
+        claimsBtn,
       ]),
-      h('div', { class: 'timeline-meta' }, [footerGini, footerConfig, footerPop, claimsBtn]),
     ]);
 
-    root.append(header, shellBody, footer);
+    root.append(sharedDefs, header, shellBody, footer);
 
     this.shell = {
+      hudSeed,
+      hudCalib,
       statusBeacon,
+      statusIconHost,
       statusLabel,
       extraStatusHost,
-      progressFill,
-      snapDotsHost,
+      depositionRuler,
       snapPopoverBtn,
       snapPopoverMenu,
       winButtons,
       btnStart,
+      btnStartText,
       btnPause,
       btnStep,
       btnCycle,
@@ -712,17 +761,43 @@ export class StratifyApp {
       btnReset,
       btnTheme,
       speedButtons,
-      hudPolicy,
+      footerPolicy,
       railButtons,
       noticeHost,
       sandboxHost,
       inspectorHost,
       setupHost,
       dynamicTabHost,
-      footerGini,
       footerConfig,
       footerPop,
     };
+  }
+
+  private closeAllPopovers(): void {
+    document
+      .querySelectorAll<HTMLElement>('.popover-wrap > .popover-panel:not([hidden])')
+      .forEach((panel) => {
+        panel.hidden = true;
+        const trigger = panel.parentElement?.querySelector<HTMLElement>('[aria-expanded="true"]');
+        trigger?.setAttribute('aria-expanded', 'false');
+      });
+  }
+
+  private bindPopoverDismissal(): void {
+    if (this.popoversBound) return;
+    this.popoversBound = true;
+    document.addEventListener('click', (event) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      document.querySelectorAll<HTMLElement>('.popover-wrap').forEach((wrap) => {
+        const panel = wrap.querySelector<HTMLElement>('.popover-panel');
+        if (panel !== null && !panel.hidden && !wrap.contains(target)) {
+          panel.hidden = true;
+          const trigger = wrap.querySelector<HTMLElement>('[aria-expanded="true"]');
+          trigger?.setAttribute('aria-expanded', 'false');
+        }
+      });
+    });
   }
 
   private bindKeyboard(): void {
@@ -733,6 +808,10 @@ export class StratifyApp {
         event.preventDefault();
         if (this.palette.isOpen()) this.palette.close();
         else this.openCommandPalette();
+        return;
+      }
+      if (event.key === 'Escape') {
+        this.closeAllPopovers();
         return;
       }
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -748,15 +827,17 @@ export class StratifyApp {
         this.snapshot.pendingAvatarPrompt !== null &&
         ['1', '2', '3', '4'].includes(event.key)
       ) {
-        const cards = this.shell?.sandboxHost.querySelectorAll(
-          '.choice-card:not(.choice-disabled)',
-        );
-        const chosen = cards?.[Number(event.key) - 1] as HTMLButtonElement | undefined;
-        if (chosen !== undefined) {
-          event.preventDefault();
-          chosen.click();
-          return;
-        }
+        event.preventDefault();
+        const chosen = this.shell?.sandboxHost.querySelector(
+          `.choice-card[data-choice-key="${event.key}"]:not(.choice-disabled)`,
+        ) as HTMLButtonElement | null;
+        chosen?.click();
+        return;
+      }
+      if (event.key === '?') {
+        event.preventDefault();
+        this.openShortcutsDialog();
+        return;
       }
       if (event.key === '0' || event.key === '1') {
         event.preventDefault();
@@ -771,18 +852,7 @@ export class StratifyApp {
       }
       if (event.key === ' ') {
         event.preventDefault();
-        const snap = this.controller.snapshot();
-        const status = snap.status;
-        if (status === 'running' || status === 'awaiting_decision' || status === 'replaying') {
-          this.controller.pause();
-        } else if (status === 'paused') {
-          if (snap.replay !== null) this.controller.startReplay();
-          else this.controller.start();
-        } else if (status === 'ready') {
-          this.controller.start();
-        } else {
-          this.start(this.surface);
-        }
+        this.togglePlayPause();
         return;
       }
       if (event.key.toLowerCase() === 'n') {
@@ -790,11 +860,49 @@ export class StratifyApp {
         this.step();
         return;
       }
+      if (event.key.toLowerCase() === 'd') {
+        event.preventDefault();
+        void this.stepDecision();
+        return;
+      }
       if (event.key.toLowerCase() === 'e') {
         event.preventDefault();
         this.downloadBundle();
       }
     });
+  }
+
+  togglePlayPause(): void {
+    const snap = this.controller.snapshot();
+    const status = snap.status;
+    if (status === 'running' || status === 'awaiting_decision' || status === 'replaying') {
+      this.controller.pause();
+    } else if (status === 'paused') {
+      if (snap.replay !== null) this.controller.startReplay();
+      else this.controller.start();
+    } else if (status === 'ready') {
+      this.controller.start();
+    } else {
+      this.start(this.surface);
+    }
+  }
+
+  openShortcutsDialog(): void {
+    showShortcutsDialog([
+      {
+        keys: ['1', '2', '3', '4', '5'],
+        label: '切换五大工作区（生态场 / 宏观分析 / 个体 / 实验台 / 归档）',
+      },
+      { keys: ['Space'], label: '开始 / 暂停 / 继续仿真' },
+      { keys: ['N'], label: '单步推进 +1 Tick' },
+      { keys: ['D'], label: '推进一个决策周期（Δt Tick）' },
+      { keys: ['1–4'], label: '生态场「轮到你出牌」时直接按编号出牌' },
+      { keys: ['↑', '↓'], label: '在个体花名册聚焦时连续切换检视个体' },
+      { keys: ['E'], label: '导出当前运行完整离线 Bundle JSON' },
+      { keys: ['Ctrl', 'K'], label: '打开全局命令面板' },
+      { keys: ['?'], label: '打开 / 关闭本快捷键速查表' },
+      { keys: ['Esc'], label: '关闭当前浮层、弹窗或命令面板' },
+    ]);
   }
 
   private queueSave(snapshot: ControllerSnapshot): void {
@@ -836,48 +944,15 @@ export class StratifyApp {
   }
 
   openCommandPalette(): void {
+    const isRunning = this.isActiveLoopStatus();
+    const layoutMode = this.sandboxView?.getLayoutMode() ?? 'wealth';
     this.palette.open(() => [
       {
-        id: 'tab-setup',
-        label: '前往 ① 实验设置',
-        shortcut: '1',
-        icon: 'sliders',
-        run: () => this.setTab('setup'),
-      },
-      {
-        id: 'tab-overview',
-        label: '前往 ② 实时总览',
-        shortcut: '2',
-        icon: 'activity',
-        run: () => this.setTab('overview'),
-      },
-      {
-        id: 'tab-inspector',
-        label: '前往 ③ 个体检查器',
-        shortcut: '3',
-        icon: 'users',
-        run: () => this.setTab('inspector'),
-      },
-      {
-        id: 'tab-replay',
-        label: '前往 ④ 回放与对比',
-        shortcut: '4',
-        icon: 'git-compare',
-        run: () => this.setTab('replay'),
-      },
-      {
-        id: 'tab-manager',
-        label: '前往 ⑤ 实验管理',
-        shortcut: '5',
-        icon: 'archive',
-        run: () => this.setTab('manager'),
-      },
-      {
-        id: 'surface-sandbox',
-        label: '切至交互沙盒剧场',
-        shortcut: '0',
-        icon: 'sparkles',
-        run: () => this.setSurface('sandbox'),
+        id: 'toggle-play',
+        label: isRunning ? '暂停当前仿真' : '开始 / 继续当前仿真',
+        shortcut: 'Space',
+        icon: isRunning ? 'pause' : 'play',
+        run: () => this.togglePlayPause(),
       },
       {
         id: 'run-step',
@@ -885,6 +960,91 @@ export class StratifyApp {
         shortcut: 'N',
         icon: 'step-forward',
         run: () => this.step(),
+      },
+      {
+        id: 'run-decision',
+        label: '推进一个决策周期（Δt Tick）',
+        shortcut: 'D',
+        icon: 'fast-forward',
+        run: () => void this.stepDecision(),
+      },
+      {
+        id: 'fork-perturbation',
+        label: '对焦点个体执行微扰分叉 (ΔV=+0.0001)',
+        icon: 'fork',
+        run: () => this.forkFocusedAgent(0.0001),
+      },
+      {
+        id: 'surface-sandbox',
+        label: '前往生态场',
+        shortcut: '1',
+        icon: 'layers',
+        run: () => this.setSurface('sandbox'),
+      },
+      {
+        id: 'tab-overview',
+        label: '前往宏观分析',
+        shortcut: '2',
+        icon: 'activity',
+        run: () => this.setTab('overview'),
+      },
+      {
+        id: 'tab-inspector',
+        label: '前往个体检查器',
+        shortcut: '3',
+        icon: 'users',
+        run: () => this.setTab('inspector'),
+      },
+      {
+        id: 'tab-setup',
+        label: '前往实验台',
+        shortcut: '4',
+        icon: 'sliders',
+        run: () => this.setTab('setup'),
+      },
+      {
+        id: 'tab-replay',
+        label: '前往归档与双宇宙对比',
+        shortcut: '5',
+        icon: 'archive',
+        run: () => this.setTab('replay'),
+      },
+      {
+        id: 'preset-regime1',
+        label: '载入已校准预设：体制 I（位移守恒金字塔）',
+        icon: 'check',
+        run: () => {
+          this.selectPreset('regime1_pyramid');
+          this.setTab('setup');
+        },
+      },
+      {
+        id: 'preset-regime2',
+        label: '载入已校准预设：体制 II（非守恒封闭连续统）',
+        icon: 'check',
+        run: () => {
+          this.selectPreset('regime2_continuum');
+          this.setTab('setup');
+        },
+      },
+      {
+        id: 'toggle-field-layout',
+        label:
+          layoutMode === 'wealth' ? '生态场切换为「关系星群」布局' : '生态场切换为「财富阶梯」布局',
+        icon: 'layers',
+        run: () => {
+          this.setSurface('sandbox');
+          this.sandboxView?.setLayoutMode(layoutMode === 'wealth' ? 'network' : 'wealth');
+        },
+      },
+      {
+        id: 'toggle-field-drawer',
+        label: '展开 / 收起生态场右侧钻孔栏',
+        icon: 'sidebar',
+        run: () => {
+          this.setSurface('sandbox');
+          this.sandboxView?.toggleDrawer();
+        },
       },
       {
         id: 'export-bundle',
@@ -895,9 +1055,19 @@ export class StratifyApp {
       },
       {
         id: 'toggle-theme',
-        label: this.theme === 'obsidian' ? '切换为 Paper 浅色主题' : '切换为 Obsidian 深色主题',
+        label:
+          this.theme === 'obsidian'
+            ? '切换为石灰岩 (Limestone) 浅色'
+            : '切换为玄武岩 (Basalt) 暗房',
         icon: this.theme === 'obsidian' ? 'sun' : 'moon',
         run: () => this.setTheme(this.theme === 'obsidian' ? 'paper' : 'obsidian'),
+      },
+      {
+        id: 'shortcuts-help',
+        label: '查看键盘快捷键一览',
+        shortcut: '?',
+        icon: 'info',
+        run: () => this.openShortcutsDialog(),
       },
     ]);
   }
@@ -971,6 +1141,8 @@ export class StratifyApp {
 
   setSurface(surface: SurfaceId): void {
     this.surface = surface;
+    hoveredTick.set(null);
+    this.closeAllPopovers();
     const snap = this.controller.snapshot();
     if (
       surface === 'sandbox' &&
@@ -983,15 +1155,19 @@ export class StratifyApp {
       }
     }
     this.render(true);
+    resetViewportScroll();
   }
 
   setTab(tab: TabId): void {
     this.surface = 'testbench';
     this.activeTab = tab;
+    hoveredTick.set(null);
+    this.closeAllPopovers();
     if (tab === 'manager') {
       void this.refreshRuns();
     }
     this.render(true);
+    resetViewportScroll();
   }
 
   selectAgent(agentId: string): void {
@@ -1047,7 +1223,18 @@ export class StratifyApp {
     if (outcome.ok && outcome.baselineBundle !== null) {
       this.importedBundle = outcome.baselineBundle;
     }
-    this.notify(outcome.message);
+    this.notify(
+      outcome.message,
+      outcome.ok
+        ? {
+            tone: 'ok',
+            action: {
+              label: '查看双宇宙对比',
+              onClick: () => this.setTab('replay'),
+            },
+          }
+        : undefined,
+    );
     this.render(true);
   }
 
@@ -1074,7 +1261,18 @@ export class StratifyApp {
     if (outcome.ok && outcome.baselineBundle !== null) {
       this.importedBundle = outcome.baselineBundle;
     }
-    this.notify(outcome.message);
+    this.notify(
+      outcome.message,
+      outcome.ok
+        ? {
+            tone: 'ok',
+            action: {
+              label: '查看双宇宙对比',
+              onClick: () => this.setTab('replay'),
+            },
+          }
+        : undefined,
+    );
     this.render(true);
   }
 
@@ -1130,6 +1328,7 @@ export class StratifyApp {
     }
     this.selectedPresetId = 'custom';
     this.persistLastConfigToStorage();
+    this.updateShellChrome();
   }
 
   jumpToSnapshot(targetTick: number): void {
@@ -1260,10 +1459,13 @@ export class StratifyApp {
     this.updateShellChrome();
   }
 
-  notify(message: string): void {
+  notify(
+    message: string,
+    options: { readonly tone?: ToastTone; readonly action?: ToastAction } = {},
+  ): void {
     this.notice = message;
     this.updateNoticeHost();
-    this.toasts.push(message, 'info');
+    this.toasts.push(message, options.tone ?? 'info', options.action ? 7000 : 4500, options.action);
   }
 
   setTheme(theme: 'obsidian' | 'paper'): void {
@@ -1382,23 +1584,30 @@ export class StratifyApp {
     if (this.notice === null) {
       this.shell.noticeHost.replaceChildren();
     } else {
+      const closeBtn = h(
+        'button',
+        {
+          class: 'btn btn-ghost btn-sm btn-icon',
+          type: 'button',
+          ariaLabel: '关闭提示',
+          onClick: () => {
+            this.notice = null;
+            this.updateNoticeHost();
+          },
+        },
+        [icon('x', 12)],
+      );
       this.shell.noticeHost.replaceChildren(
         h('div', { class: 'notice notice-dismissible', role: 'status' }, [
           h('span', { text: this.notice }),
-          h('button', {
-            class: 'btn btn-ghost btn-sm',
-            type: 'button',
-            text: '✕',
-            ariaLabel: '关闭提示',
-            onClick: () => {
-              this.notice = null;
-              this.updateNoticeHost();
-            },
-          }),
+          closeBtn,
         ]),
       );
     }
   }
+
+  private lastStatusGlyphKey = '';
+  private lastCalibKey = '';
 
   private updateShellChrome(): void {
     const s = this.shell;
@@ -1422,7 +1631,24 @@ export class StratifyApp {
       status === 'settling_tick' ||
       status === 'replaying';
 
+    setTextIfChanged(s.hudSeed, snap.seed ?? this.draftSeed);
+    const activePreset = findPreset(this.selectedPresetId);
+    const isCalibrated = activePreset?.calibrated === true;
+    const calibKey = isCalibrated ? `cal:${activePreset.id}` : `uncal:${this.selectedPresetId}`;
+    if (calibKey !== this.lastCalibKey) {
+      this.lastCalibKey = calibKey;
+      s.hudCalib.dataset['calibrated'] = String(isCalibrated);
+      s.hudCalib.replaceChildren(
+        isCalibrated ? icon('check', 12) : h('span', { class: 'hud-calib-diamond' }),
+        h('span', { text: isCalibrated ? '已校准 · D1' : '自定义 · 未校准' }),
+      );
+    }
+
     s.statusBeacon.dataset['status'] = status;
+    if (status !== this.lastStatusGlyphKey) {
+      this.lastStatusGlyphKey = status;
+      s.statusIconHost.replaceChildren(statusGlyph(status, 12));
+    }
     let statusDetail = `${STATUS_TEXT[status]} · ${formatTick(snap.tick, snap.totalTicks)}`;
     if (status === 'awaiting_decision') {
       if (snap.pendingAvatarPrompt !== null) {
@@ -1440,30 +1666,48 @@ export class StratifyApp {
         : badge(`${snap.replay.mode} · 失效 ${snap.replay.replayInvalid}`, 'info'),
       snap.forkProvenance === null
         ? null
-        : badge(`分叉 @t${snap.forkProvenance.forkTick}`, 'violet'),
+        : h('button', {
+            class: 'badge badge-violet badge-clickable',
+            type: 'button',
+            title: '点击前往「归档」查看双宇宙轨迹对比',
+            text: `分叉 @t${snap.forkProvenance.forkTick} · 对比`,
+            onClick: () => this.setTab('replay'),
+          }),
     ]);
 
-    const pct =
-      snap.totalTicks > 0 ? Math.min(100, Math.max(0, (snap.tick / snap.totalTicks) * 100)) : 0;
-    s.progressFill.style.width = `${pct.toFixed(1)}%`;
-
     s.btnStart.disabled = !canStart;
-    setTextIfChanged(s.btnStart.lastElementChild, status === 'paused' ? '继续' : '开始');
+    setTextIfChanged(s.btnStartText, status === 'paused' ? '继续' : '开始');
     s.btnPause.disabled = !canPause;
     s.btnStep.disabled = !canStep;
     s.btnCycle.disabled = !canStep;
     s.btnStop.disabled = !canStop;
     s.btnReset.disabled = status === 'idle';
-    s.btnTheme.replaceChildren(icon(this.theme === 'obsidian' ? 'sun' : 'moon', 13));
+    s.btnTheme.replaceChildren(icon(this.theme === 'obsidian' ? 'sun' : 'moon', 14));
+
+    // 若当前激活观察窗超出新实验总时长，自动回退至「全周期」，避免图表空白困惑
+    const activeWinSpec = OVERVIEW_WINDOWS.find((w) => w.id === this.overviewWindow);
+    if (
+      activeWinSpec !== undefined &&
+      this.overviewWindow !== 'all' &&
+      snap.totalTicks > 0 &&
+      snap.totalTicks <= activeWinSpec.startTick
+    ) {
+      this.overviewWindow = 'all';
+    }
 
     for (const spec of OVERVIEW_WINDOWS) {
       const btn = s.winButtons.get(spec.id);
       if (btn !== undefined) {
         const outOfRange = snap.totalTicks > 0 && snap.totalTicks <= spec.startTick;
         btn.disabled = outOfRange;
+        btn.title = outOfRange
+          ? `当前实验总时长 T=${snap.totalTicks} 未覆盖 ${spec.shortLabel}（起始 Tick ${spec.startTick}）`
+          : spec.label;
         btn.setAttribute('aria-pressed', String(this.overviewWindow === spec.id));
       }
     }
+
+    s.depositionRuler.update(snap, this.overviewWindow);
 
     const snapTicks = snap.availableSnapshotTicks;
     const snapSig = snapTicks.join(',');
@@ -1471,19 +1715,6 @@ export class StratifyApp {
     setTextIfChanged(s.snapPopoverBtn, `快照 (${snapTicks.length})`);
     if (snapSig !== this.lastSnapshotOptionsSig) {
       this.lastSnapshotOptionsSig = snapSig;
-      s.snapDotsHost.replaceChildren(
-        ...snapTicks.map((t) => {
-          const leftPct = snap.totalTicks > 0 ? Math.min(100, (t / snap.totalTicks) * 100) : 0;
-          return h('button', {
-            class: 'timeline-snap-dot',
-            type: 'button',
-            style: `left:${leftPct.toFixed(1)}%`,
-            title: `跳转快照 Tick ${t}`,
-            ariaLabel: `跳转快照 Tick ${t}`,
-            onClick: () => this.jumpToSnapshot(t),
-          });
-        }),
-      );
       s.snapPopoverMenu.replaceChildren(
         ...snapTicks.map((t) =>
           h('button', {
@@ -1504,7 +1735,7 @@ export class StratifyApp {
     }
 
     const policyLabel = snap.runId === null ? this.draftPolicy : snap.policy;
-    setTextIfChanged(s.hudPolicy, policyLabel);
+    setTextIfChanged(s.footerPolicy, `${policyLabel} · ${CLAIMS.rulesVersion}`);
 
     const inSandbox = this.surface === 'sandbox';
     const selectedRailId = inSandbox
@@ -1516,9 +1747,6 @@ export class StratifyApp {
       btn.setAttribute('aria-selected', String(id === selectedRailId));
     }
 
-    const kpis = buildKpis(snap);
-    const gini = kpis.find((kpi) => kpi.id === 'gini')?.value ?? '—';
-    setTextIfChanged(s.footerGini, `G ${gini}`);
     setTextIfChanged(s.footerConfig, `cfg ${shortHash(snap.configHash)}`);
     s.footerConfig.title = snap.configHash ?? '';
     setTextIfChanged(s.footerPop, `pop ${shortHash(snap.initialPopulationHash)}`);

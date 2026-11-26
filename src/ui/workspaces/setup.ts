@@ -7,10 +7,11 @@ import { diffConfigPaths } from '../../core/config/diff.js';
 import { validateRunConfig } from '../../core/config/validate.js';
 import type { RunConfig } from '../../core/config/types.js';
 import { effortFunction } from '../../core/engine/settlement.js';
-import { WEB_PRESETS } from '../../app/presets.js';
+import { WEB_PRESETS, type WebPreset } from '../../app/presets.js';
 import { exceedsLiveSuggestion, LIVE_SUGGESTED_LIMITS } from '../../app/live-policy.js';
 import { detectRuntimeAuthority, formatNumber } from '../../app/view-model.js';
 import { renderSparkline } from '../charts/core.js';
+import { icon } from '../components/icon.js';
 import { CLAIMS } from '../copy/claims.js';
 import { badge, card, field, h, table } from '../dom.js';
 import { configPreview, numeric, type StratifyApp } from '../app.js';
@@ -38,14 +39,88 @@ export function renderSetup(root: HTMLElement, app: StratifyApp): void {
     configJsonPre.textContent = JSON.stringify(latest, null, 2);
   };
 
-  const anchorNav = h('nav', { class: 'lab-anchor-nav', ariaLabel: '参数分组索引' }, [
-    h('a', { class: 'lab-anchor-link', href: '#lab-presets', text: '实验预设 (11)' }),
-    h('a', { class: 'lab-anchor-link', href: '#lab-sec-1', text: '01 基础与决策' }),
-    h('a', { class: 'lab-anchor-link', href: '#lab-sec-2', text: '02 努力与寿命' }),
-    h('a', { class: 'lab-anchor-link', href: '#lab-sec-3', text: '03 需求与缓冲' }),
-    h('a', { class: 'lab-anchor-link', href: '#lab-sec-4', text: '04 竞争与网络' }),
-    h('a', { class: 'lab-anchor-link', href: '#lab-sec-5', text: '05 高阶旋钮' }),
-  ]);
+  const anchorItems: readonly [string, string][] = [
+    ['#lab-presets', '实验预设'],
+    ['#lab-sec-1', '基础与决策'],
+    ['#lab-sec-2', '需求与壁垒'],
+    ['#lab-sec-3', '先验与异质性'],
+    ['#lab-sec-4', '竞争与反馈'],
+    ['#lab-sec-5', '向量与高阶'],
+    ['#lab-preflight', '预检与启动'],
+  ];
+  const anchorNav = h(
+    'nav',
+    { class: 'lab-anchor-nav', ariaLabel: '参数分组索引' },
+    anchorItems.map(([href, text]) =>
+      h('a', {
+        class: 'lab-anchor-link',
+        href,
+        text,
+        onClick: () => {
+          const target = root.querySelector(href);
+          if (target instanceof HTMLDetailsElement && !target.open) {
+            target.open = true;
+          }
+        },
+      }),
+    ),
+  );
+
+  const launchWithValidation = (targetSurface?: 'sandbox' | 'testbench'): void => {
+    // 若触发 live 超建议规模护栏，优先交由 app.start 输出标准提示
+    if (
+      app.draftPolicy === 'jev_live' &&
+      exceedsLiveSuggestion(app.draftConfig) &&
+      !app.liveScaleConfirmed
+    ) {
+      app.start(targetSurface);
+      return;
+    }
+    const check = validateRunConfig(app.draftConfig);
+    issuesHost.replaceChildren();
+    form.querySelectorAll('.field.is-error').forEach((el) => {
+      el.classList.remove('is-error');
+      el.querySelector('.field-error')?.remove();
+    });
+    if (!check.ok) {
+      const list = h('ul', { class: 'issue-list' });
+      let firstInvalidInput: HTMLElement | null = null;
+      for (const issue of check.issues) {
+        list.append(h('li', { text: `${issue.path}: ${issue.message}` }));
+        const inputEl = markFieldError(form, issue.path, issue.message);
+        if (firstInvalidInput === null && inputEl !== null) {
+          firstInvalidInput = inputEl;
+        }
+      }
+      issuesHost.append(
+        h('div', { class: 'notice notice-danger' }, [
+          h('strong', { text: '配置未通过校验，已阻止启动。' }),
+          list,
+        ]),
+      );
+      if (firstInvalidInput !== null) {
+        const parentDetails = firstInvalidInput.closest('details');
+        if (parentDetails instanceof HTMLDetailsElement) parentDetails.open = true;
+        if (typeof firstInvalidInput.scrollIntoView === 'function') {
+          firstInvalidInput.scrollIntoView({ block: 'center' });
+        }
+        firstInvalidInput.focus();
+      }
+      app.notify('配置未通过校验，已标出报错参数项。', { tone: 'danger' });
+      return;
+    }
+    app.start(targetSurface);
+  };
+
+  const seedInput = h('input', {
+    id: 'setup-seed',
+    type: 'text',
+    value: app.draftSeed,
+    onInput: (event) => {
+      app.updateDraft({ draftSeed: (event.target as HTMLInputElement).value });
+      refreshSidecars();
+    },
+  }) as HTMLInputElement;
 
   const form = h(
     'form',
@@ -53,44 +128,34 @@ export function renderSetup(root: HTMLElement, app: StratifyApp): void {
       class: 'setup-sections',
       onSubmit: (event) => {
         event.preventDefault();
-        const check = validateRunConfig(app.draftConfig);
-        issuesHost.replaceChildren();
-        if (!check.ok) {
-          const list = h('ul', { class: 'issue-list' });
-          for (const issue of check.issues) {
-            list.append(h('li', { text: `${issue.path}: ${issue.message}` }));
-          }
-          issuesHost.append(
-            h('div', { class: 'notice notice-danger' }, [
-              h('strong', { text: '配置未通过校验，已阻止启动。' }),
-              list,
-            ]),
-          );
-          app.notify('配置未通过校验，未启动。');
-          return;
-        }
-        app.start();
+        launchWithValidation();
       },
     },
     [
-      // 分组 1：核心规模、种子与决策策略（默认展开，包含所有常用与 E2E 核心控件）
-      h('details', { class: 'param-group', open: true }, [
+      // 基础规模、种子与决策策略（默认展开）
+      h('details', { class: 'param-group', id: 'lab-sec-1', open: true }, [
         h('summary', { class: 'param-group-summary' }, [
-          h('span', { text: '01 · 基础规模、随机种子与决策引擎' }),
-          badge('核心必配', 'info'),
+          h('span', { text: '基础规模、随机种子与决策引擎' }),
+          h('span', { class: 'param-group-tag', text: '核心必配' }),
         ]),
         h('div', { class: 'form-grid param-group-body' }, [
           field(
             '随机种子 (seed)',
-            h('input', {
-              id: 'setup-seed',
-              type: 'text',
-              value: app.draftSeed,
-              onInput: (event) => {
-                app.updateDraft({ draftSeed: (event.target as HTMLInputElement).value });
-                refreshSidecars();
-              },
-            }),
+            h('div', { class: 'seed-input-row' }, [
+              seedInput,
+              h('button', {
+                class: 'btn btn-sm',
+                type: 'button',
+                title: '确定性递增种子编号（零 Math.random()）',
+                text: '换一种子',
+                onClick: () => {
+                  const nextSeed = nextDeterministicSeed(seedInput.value);
+                  seedInput.value = nextSeed;
+                  app.updateDraft({ draftSeed: nextSeed });
+                  refreshSidecars();
+                },
+              }),
+            ]),
             'seed 独立于 configHash，与 config 纯函数派生初始人口与网络。',
           ),
           field(
@@ -213,10 +278,10 @@ export function renderSetup(root: HTMLElement, app: StratifyApp): void {
         ]),
       ]),
 
-      // 分组 2：阶级机会、需求参照系与准入壁垒
-      h('details', { class: 'param-group', open: true }, [
+      // 阶级持有成本、上升壁垒与制度开放度
+      h('details', { class: 'param-group', id: 'lab-sec-2', open: true }, [
         h('summary', { class: 'param-group-summary' }, [
-          h('span', { text: '02 · 阶级持有成本、上升壁垒与制度开放度' }),
+          h('span', { text: '阶级持有成本、上升壁垒与制度开放度' }),
           envSparkHost,
         ]),
         h('div', { class: 'form-grid param-group-body' }, [
@@ -330,10 +395,10 @@ export function renderSetup(root: HTMLElement, app: StratifyApp): void {
         ]),
       ]),
 
-      // 分组 3：个体特质异质性（D2）与努力曲线
-      h('details', { class: 'param-group' }, [
+      // 个体先天分布、努力曲线与行为异质性
+      h('details', { class: 'param-group', id: 'lab-sec-3' }, [
         h('summary', { class: 'param-group-summary' }, [
-          h('span', { text: '03 · 个体先天分布、努力曲线与行为异质性 (D2)' }),
+          h('span', { text: '个体先天分布、努力曲线与行为异质性 (D2)' }),
           effortSparkHost,
         ]),
         h('div', { class: 'form-grid param-group-body' }, [
@@ -426,11 +491,11 @@ export function renderSetup(root: HTMLElement, app: StratifyApp): void {
         ]),
       ]),
 
-      // 分组 4：竞争转移、社交网络与宏观反馈指数
-      h('details', { class: 'param-group' }, [
+      // 竞争转移、社交网络与宏观反馈指数
+      h('details', { class: 'param-group', id: 'lab-sec-4' }, [
         h('summary', { class: 'param-group-summary' }, [
-          h('span', { text: '04 · 竞争博弈损耗、网络重连与宏观反馈指数 (β / η / κ)' }),
-          badge('高级机制旋钮', 'muted'),
+          h('span', { text: '竞争博弈损耗、网络重连与宏观反馈指数 (β / η / κ)' }),
+          h('span', { class: 'param-group-tag', text: '机制旋钮' }),
         ]),
         h('div', { class: 'form-grid param-group-body' }, [
           field(
@@ -520,11 +585,11 @@ export function renderSetup(root: HTMLElement, app: StratifyApp): void {
         ]),
       ]),
 
-      // 分组 5：五阶层向量参数与制度滞回细节（06 §3 高阶研究展开）
-      h('details', { class: 'param-group' }, [
+      // 五阶层向量参数与制度滞回细节
+      h('details', { class: 'param-group', id: 'lab-sec-5' }, [
         h('summary', { class: 'param-group-summary' }, [
-          h('span', { text: '05 · 五阶层向量参数与制度滞回细节 (Vectors & Hysteresis)' }),
-          badge('向量与高阶', 'muted'),
+          h('span', { text: '五阶层向量参数与制度滞回细节 (Vectors & Hysteresis)' }),
+          h('span', { class: 'param-group-tag', text: '向量与高阶' }),
         ]),
         h('div', { class: 'param-group-body' }, [
           classSharesEditor(app, config, refreshSidecars),
@@ -715,106 +780,347 @@ export function renderSetup(root: HTMLElement, app: StratifyApp): void {
     ],
   );
 
-  root.append(
-    h('div', { class: 'lab-shell span-12' }, [
-      anchorNav,
-      card('实验预设与七维参数台', [
-        h('p', {
-          class: 'muted',
-          id: 'lab-presets',
-          style: 'margin-top:0',
-          text: '仅两套两体制代表预设（regime1_pyramid、regime2_continuum，N=40 / T=10950 / mock-weighted-v1）已按 P6-15 与 P6-15b 完成 D1 校准冻结；其余演示与消融预设均为未校准。修改任何字段会自动标记为自定义。',
+  // 禁用浏览器原生隐藏控件校验（防止折叠 <details> 内数字框触发控制台不可聚焦报错），统一由 validateRunConfig 权威校验
+  (form as HTMLFormElement).noValidate = true;
+
+  // 三分组预设区：已校准标本卡 (2) | 消融对照表 (5) | 演示探索 (4)
+  const calibratedPresets = WEB_PRESETS.filter((p) => p.calibrated);
+  const ablationPresets = WEB_PRESETS.filter((p) => !p.calibrated && p.id.startsWith('ablation-'));
+  const demoPresets = WEB_PRESETS.filter((p) => !p.calibrated && !p.id.startsWith('ablation-'));
+
+  const presetSection = h('div', { class: 'preset-tiers', id: 'lab-presets' }, [
+    h('div', { class: 'preset-tier' }, [
+      h('div', { class: 'preset-tier-head' }, [
+        h('h3', { text: '已校准代表预设（D1 两体制 · 2）' }),
+        h('span', {
+          class: 'preset-tier-note',
+          text: 'P6-15 / P6-15b 冻结配置 · 修改任意字段即转为未校准自定义',
         }),
-        h(
-          'div',
-          { class: 'preset-grid', role: 'group', ariaLabel: '预设' },
-          WEB_PRESETS.map((preset) =>
-            h(
-              'button',
-              {
-                class: 'preset-btn',
-                type: 'button',
-                ariaPressed: String(app.selectedPresetId === preset.id),
-                onClick: () => app.selectPreset(preset.id),
-              },
-              [
-                h('div', { class: 'preset-btn-head' }, [
-                  h('strong', { text: preset.name }),
-                  badge(preset.calibrated ? '已校准' : '未校准', preset.calibrated ? 'ok' : 'warn'),
-                ]),
-                h('span', { class: 'muted', style: 'font-size:11px', text: preset.description }),
-                h('span', {
-                  class: 'mono muted',
-                  style: 'font-size:11px',
-                  text: `${preset.policy} · N=${preset.config.population.initialPopulation} · T=${preset.config.schedule.totalTicks}`,
-                }),
-              ],
-            ),
-          ),
-        ),
-        h('div', { style: 'height:14px' }),
-        form,
-        h('div', { class: 'actions-row', style: 'margin-top:16px' }, [
+      ]),
+      h(
+        'div',
+        { class: 'preset-calibrated-grid', role: 'group', ariaLabel: '已校准代表预设' },
+        calibratedPresets.map((p) => presetSpecimenCard(p, app)),
+      ),
+    ]),
+    h('div', { class: 'preset-tier' }, [
+      h('div', { class: 'preset-tier-head' }, [
+        h('h3', { text: '机制消融对照（5 · 均未校准）' }),
+        h('span', { class: 'preset-tier-note', text: '单变量机制开关对照，点击整行载入' }),
+      ]),
+      h(
+        'div',
+        { class: 'preset-ablation-list', role: 'group', ariaLabel: '消融对照预设' },
+        ablationPresets.map((p) => presetAblationRow(p, app)),
+      ),
+    ]),
+    h('div', { class: 'preset-tier' }, [
+      h('div', { class: 'preset-tier-head' }, [
+        h('h3', { text: '演示与探索规模（4 · 均未校准）' }),
+        h('span', { class: 'preset-tier-note', text: '仅用于交互检查与筛查，不作统计验收' }),
+      ]),
+      h(
+        'div',
+        { class: 'preset-grid', role: 'group', ariaLabel: '演示与探索预设' },
+        demoPresets.map((p) => presetCompactCard(p, app)),
+      ),
+    ]),
+  ]);
+
+  // 右侧工程图标题栏式预检舱
+  const preflightCockpit = h('aside', { class: 'sticky-cockpit', id: 'lab-preflight' }, [
+    h('section', { class: 'card card-lead' }, [
+      h('header', { class: 'card-header' }, [
+        h('div', { class: 'card-title-group' }, [
+          h('h3', { class: 'card-title', text: '预检舱与权威指纹摘要' }),
+          h('p', { class: 'card-subtitle', text: '启动时冻结配置快照；运行中编辑仅作用于下一场' }),
+        ]),
+      ]),
+      h('div', { class: 'card-body' }, [
+        h('div', { class: 'preflight-launch-bar' }, [
           h('button', {
-            class: 'btn btn-primary',
+            class: 'btn btn-primary preflight-launch-main',
             type: 'button',
             text: '冻结配置并开始',
-            onClick: () => app.start(),
+            onClick: () => launchWithValidation('testbench'),
           }),
-          h('button', {
-            class: 'btn',
-            type: 'button',
-            text: '单步 +1',
-            onClick: () => app.step(),
-          }),
-          h('button', {
-            class: 'btn',
-            type: 'button',
-            text: '在生态场启动',
-            onClick: () => {
-              app.start('sandbox');
-            },
-          }),
-          h('button', {
-            class: 'btn btn-ghost',
-            type: 'button',
-            text: '重置当前 run',
-            onClick: () => app.controller.reset(),
+          h('div', { class: 'preflight-launch-sub' }, [
+            h('button', {
+              class: 'btn btn-sm',
+              type: 'button',
+              text: '在生态场启动',
+              onClick: () => launchWithValidation('sandbox'),
+            }),
+            h('button', {
+              class: 'btn btn-sm',
+              type: 'button',
+              text: '单步 +1',
+              onClick: () => app.step(),
+            }),
+          ]),
+        ]),
+        previewHost,
+        h('div', { style: 'height:12px' }),
+        scaleHost,
+        !authority.authoritative
+          ? h('div', { class: 'notice notice-warn', style: 'margin-top:12px' }, [
+              h('strong', { text: 'nonAuthoritativeRuntime：' }),
+              h('span', { text: authority.detail }),
+            ])
+          : null,
+        h('details', { class: 'boundary-disclosure', style: 'margin-top:12px' }, [
+          h('summary', { class: 'boundary-summary' }, [
+            h('strong', { text: '科学适用边界：' }),
+            h('span', {
+              text: `${CLAIMS.g6Detail}（展开全文）`,
+            }),
+          ]),
+          h('p', {
+            class: 'muted',
+            style: 'margin:8px 0 0;font-size:11.5px;line-height:1.55',
+            text: CLAIMS.g6BoundaryNote,
           }),
         ]),
-        issuesHost,
-      ]),
-      h('div', { class: 'sticky-cockpit' }, [
-        card('预检舱与权威指纹摘要', [
-          previewHost,
-          h('div', { style: 'height:12px' }),
-          scaleHost,
-          h('div', { style: 'height:12px' }),
-          !authority.authoritative
-            ? h('div', { class: 'notice notice-warn', style: 'margin-bottom:12px' }, [
-                h('strong', { text: 'nonAuthoritativeRuntime：' }),
-                h('span', { text: authority.detail }),
-              ])
-            : null,
-          h('div', { class: 'notice notice-warn' }, [
-            h('strong', { text: '科学验收边界：' }),
-            h('span', {
-              text: CLAIMS.g6BoundaryNote,
-            }),
-          ]),
-          h('div', { style: 'height:12px' }),
-          h('details', {}, [
-            h('summary', {
-              class: 'muted',
-              style: 'cursor:pointer;font-size:12px',
-              text: '展开冻结前完整 RunConfig JSON',
-            }),
-            configJsonPre,
-          ]),
+        h('details', { style: 'margin-top:10px' }, [
+          h('summary', {
+            class: 'muted',
+            style: 'cursor:pointer;font-size:12px',
+            text: '展开冻结前完整 RunConfig JSON',
+          }),
+          configJsonPre,
         ]),
       ]),
     ]),
+  ]);
+
+  // 参数即时检索栏（快速过滤并自动展开匹配参数组）
+  const paramSearchCount = h('span', { class: 'mono muted param-search-count' });
+  const paramClearBtn = h(
+    'button',
+    {
+      class: 'search-clear-btn',
+      type: 'button',
+      ariaLabel: '清空参数搜索',
+      title: '清空搜索',
+      hidden: true,
+      onClick: () => {
+        paramSearchInput.value = '';
+        applyParamSearch('');
+        paramSearchInput.focus();
+      },
+    },
+    [icon('x', 12)],
+  ) as HTMLButtonElement;
+  const paramSearchInput = h('input', {
+    id: 'setup-param-search',
+    type: 'text',
+    placeholder: '快速定位参数（如 scarcity / openness / bequest / 拥挤 / 壁垒）…',
+    onInput: (event) => {
+      applyParamSearch((event.target as HTMLInputElement).value);
+    },
+  }) as HTMLInputElement;
+
+  const applyParamSearch = (rawQuery: string): void => {
+    const q = rawQuery.trim().toLowerCase();
+    paramClearBtn.hidden = q === '';
+    const groups = [...form.querySelectorAll<HTMLDetailsElement>('.param-group')];
+    if (q === '') {
+      paramSearchCount.textContent = '';
+      for (const grp of groups) {
+        grp.hidden = false;
+        grp.querySelectorAll<HTMLElement>('.field, .vector-section').forEach((el) => {
+          el.hidden = false;
+        });
+      }
+      return;
+    }
+    let matchedFields = 0;
+    for (const grp of groups) {
+      let groupHits = 0;
+      const fields = [...grp.querySelectorAll<HTMLElement>('.field')];
+      for (const fld of fields) {
+        const hay =
+          `${fld.textContent ?? ''} ${fld.querySelector('input,select')?.id ?? ''}`.toLowerCase();
+        const hit = hay.includes(q);
+        fld.hidden = !hit;
+        if (hit) groupHits += 1;
+      }
+      const vecSections = [...grp.querySelectorAll<HTMLElement>('.vector-section')];
+      for (const vec of vecSections) {
+        const hasVisible = [...vec.querySelectorAll<HTMLElement>('.field')].some((f) => !f.hidden);
+        vec.hidden = !hasVisible;
+      }
+      grp.hidden = groupHits === 0;
+      if (groupHits > 0) grp.open = true;
+      matchedFields += groupHits;
+    }
+    paramSearchCount.textContent = matchedFields === 0 ? '无匹配参数' : `匹配 ${matchedFields} 项`;
+  };
+
+  const paramSearchBar = h('div', { class: 'param-search-bar' }, [
+    h('div', { class: 'search-input-wrap' }, [paramSearchInput, paramClearBtn]),
+    paramSearchCount,
+  ]);
+
+  root.append(
+    h('div', { class: 'lab-shell span-12' }, [
+      anchorNav,
+      h('div', { class: 'lab-main-col' }, [
+        card(
+          '实验预设与七维参数台',
+          [
+            presetSection,
+            paramSearchBar,
+            form,
+            h('div', { class: 'lab-action-bar actions-row' }, [
+              h('button', {
+                class: 'btn btn-sm',
+                type: 'button',
+                text: '恢复默认演示配置',
+                onClick: () => app.selectPreset('demo'),
+              }),
+              h('button', {
+                class: 'btn btn-sm btn-ghost',
+                type: 'button',
+                text: '重置当前 run',
+                onClick: () => app.controller.reset(),
+              }),
+            ]),
+            issuesHost,
+          ],
+          { class: 'card-lead' },
+        ),
+      ]),
+      preflightCockpit,
+    ]),
   );
+}
+
+function presetSpecimenCard(preset: WebPreset, app: StratifyApp): HTMLElement {
+  const active = app.selectedPresetId === preset.id;
+  return h(
+    'button',
+    {
+      class: 'preset-btn preset-specimen',
+      type: 'button',
+      ariaPressed: String(active),
+      onClick: () => app.selectPreset(preset.id),
+    },
+    [
+      h('div', { class: 'preset-btn-head' }, [
+        h('strong', { text: preset.name }),
+        h('span', { class: 'preset-cal-tag' }, [icon('check', 12), h('span', { text: '已校准' })]),
+      ]),
+      h('span', { class: 'preset-desc', text: preset.description }),
+      h('span', {
+        class: 'mono preset-meta',
+        text: `${preset.policy} · N=${preset.config.population.initialPopulation} · T=${preset.config.schedule.totalTicks}`,
+      }),
+    ],
+  );
+}
+
+function presetAblationRow(preset: WebPreset, app: StratifyApp): HTMLElement {
+  const active = app.selectedPresetId === preset.id;
+  const pathText = preset.changedPaths.slice(0, 2).join(', ') || 'default';
+  return h(
+    'button',
+    {
+      class: 'preset-btn preset-ablation-row',
+      type: 'button',
+      ariaPressed: String(active),
+      onClick: () => app.selectPreset(preset.id),
+    },
+    [
+      h('strong', { class: 'ablation-name', text: preset.name }),
+      h('code', { class: 'mono ablation-path', text: pathText }),
+      h('span', { class: 'ablation-desc muted', text: preset.description }),
+    ],
+  );
+}
+
+function presetCompactCard(preset: WebPreset, app: StratifyApp): HTMLElement {
+  const active = app.selectedPresetId === preset.id;
+  return h(
+    'button',
+    {
+      class: 'preset-btn',
+      type: 'button',
+      ariaPressed: String(active),
+      onClick: () => app.selectPreset(preset.id),
+    },
+    [
+      h('strong', { text: preset.name }),
+      h('span', { class: 'preset-desc', text: preset.description }),
+      h('span', {
+        class: 'mono preset-meta',
+        text: `${preset.policy} · N=${preset.config.population.initialPopulation} · T=${preset.config.schedule.totalTicks}`,
+      }),
+    ],
+  );
+}
+
+function nextDeterministicSeed(seed: string): string {
+  const trimmed = seed.trim();
+  if (trimmed === '') return 'demo-seed-001';
+  const match = /^(.*?)(\d+)$/.exec(trimmed);
+  if (match === null) return `${trimmed}-002`;
+  const prefix = match[1] ?? '';
+  const digits = match[2] ?? '1';
+  const nextNum = Number(digits) + 1;
+  return `${prefix}${String(nextNum).padStart(digits.length, '0')}`;
+}
+
+function markFieldError(form: HTMLElement, issuePath: string, message: string): HTMLElement | null {
+  const norm = issuePath.replace(/^\$\.?/, '');
+  const pathToId: Record<string, string> = {
+    'population.initialPopulation': 'setup-population',
+    'schedule.totalTicks': 'setup-ticks',
+    'decision.interval': 'setup-interval',
+    'population.bequestRate': 'setup-bequest-rate',
+    'population.classInheritanceRate': 'setup-class-inheritance',
+    'population.talentInheritanceWeight': 'setup-talent-inheritance',
+    'openness.initial': 'setup-openness',
+    'need.threshold': 'setup-need-threshold',
+    'need.belowNeedLimit': 'setup-below-limit',
+    'ascent.displacementShare': 'setup-share',
+    'ascent.scarcityWeight': 'setup-scarcity',
+    'ascent.holdingCushionDays': 'setup-cushion',
+    'effort.shape': 'setup-effort-shape',
+    'attributes.ge.sigma': 'setup-ge-sigma',
+    'behavior.riskTraitSigma': 'setup-risk-sigma',
+    'behavior.crossClassTraitSigma': 'setup-cross-sigma',
+    'behavior.riskCompeteSensitivity': 'setup-risk-sensitivity',
+    'behavior.crossClassCompeteSensitivity': 'setup-cross-sensitivity',
+    'competition.lossRate': 'setup-loss-rate',
+    'competition.transferEfficiency': 'setup-transfer-eff',
+    'network.maxDegree': 'setup-max-degree',
+    'network.rewireProb': 'setup-rewire-prob',
+    'networkOpportunity.beta': 'setup-beta',
+    'dynamics.congestionExponent': 'setup-eta',
+    'dynamics.polarizationExponent': 'setup-kappa',
+    'ascent.occupancyMemoryDays': 'setup-memory',
+    'openness.selfReinforcement': 'setup-theta-h',
+    'openness.regimeBias': 'setup-regime-bias',
+  };
+  let id = pathToId[norm];
+  if (id === undefined) {
+    const shareMatch = /^population\.classShares(?:\[(\d+)\])?$/.exec(norm);
+    if (shareMatch !== null) id = `setup-share-c${shareMatch[1] ?? '0'}`;
+    const envMatch = /^opportunity\.env0\[(\d+)\]$/.exec(norm);
+    if (envMatch !== null) id = `setup-env0-${envMatch[1]}`;
+    const needMatch = /^need\.needMultiplier\[(\d+)\]$/.exec(norm);
+    if (needMatch !== null) id = `setup-psi-${needMatch[1]}`;
+    const crossMatch = /^ascent\.crossDays\[(\d+)\]$/.exec(norm);
+    if (crossMatch !== null) id = `setup-cross-${crossMatch[1]}`;
+  }
+  if (id === undefined) return null;
+  const input = form.querySelector<HTMLElement>(`#${id}`);
+  const fieldEl = input?.closest('.field');
+  if (fieldEl === null || fieldEl === undefined) return null;
+  fieldEl.classList.add('is-error');
+  fieldEl.append(h('p', { class: 'field-error', text: message }));
+  return input;
 }
 
 function buildEffortSpark(config: RunConfig): SVGSVGElement {
@@ -831,8 +1137,8 @@ function buildEffortSpark(config: RunConfig): SVGSVGElement {
   }
   return renderSparkline(pts, {
     width: 132,
-    height: 34,
-    color: 'var(--accent)',
+    height: 32,
+    color: 'var(--c2)',
     label: '努力函数 F(hard) 形态预览',
   });
 }
@@ -844,8 +1150,8 @@ function buildEnvSpark(config: RunConfig): SVGSVGElement {
   }));
   return renderSparkline(pts, {
     width: 132,
-    height: 34,
-    color: 'var(--gold)',
+    height: 32,
+    color: 'var(--c4)',
     label: '阶级基准持有尺度预览',
   });
 }
@@ -863,21 +1169,18 @@ function previewContent(app: StratifyApp, config: RunConfig): HTMLElement {
   }
   const activePreset = WEB_PRESETS.find((preset) => preset.id === app.selectedPresetId);
   const isCalibratedPreset = activePreset?.calibrated === true;
-  return h('div', {}, [
-    h('div', { class: 'actions-row', style: 'margin-bottom:8px' }, [
-      badge(
-        app.selectedPresetId === 'custom'
-          ? '自定义 · 未校准'
-          : isCalibratedPreset
-            ? `预设:${app.selectedPresetId} · 已校准`
-            : `预设:${app.selectedPresetId} · 未校准`,
-        isCalibratedPreset ? 'ok' : 'warn',
-      ),
-      badge(`差异字段 ${diffPaths.length}`, diffPaths.length > 0 ? 'info' : 'muted'),
-    ]),
+  const statusLabel =
+    app.selectedPresetId === 'custom'
+      ? '自定义 · 未校准'
+      : isCalibratedPreset
+        ? `${app.selectedPresetId} · 已校准`
+        : `${app.selectedPresetId} · 未校准`;
+
+  return h('div', { class: 'titleblock' }, [
     table(
       ['审计项', '当前值'],
       [
+        ['校准状态', badge(statusLabel, isCalibratedPreset ? 'ok' : 'warn')],
         [
           '规模 (N × T)',
           `${config.population.initialPopulation} 人 × ${config.schedule.totalTicks} tick`,
@@ -886,28 +1189,60 @@ function previewContent(app: StratifyApp, config: RunConfig): HTMLElement {
         ['选定策略', app.draftPolicy],
         [
           'configHash',
-          h('span', {
-            class: 'mono',
-            text: `${hashSummary.configHash.slice(0, 22)}…`,
-            title: hashSummary.configHash,
-          }),
+          hashSummary.configHash.startsWith('sha256:')
+            ? h('button', {
+                class: 'hash-chip',
+                type: 'button',
+                text: `${hashSummary.configHash.slice(0, 18)}…`,
+                title: `点击复制 ${hashSummary.configHash}`,
+                onClick: () => {
+                  void navigator.clipboard
+                    ?.writeText(hashSummary.configHash)
+                    .catch(() => undefined);
+                  app.toasts.push(
+                    `已复制 configHash: ${hashSummary.configHash.slice(0, 18)}…`,
+                    'ok',
+                  );
+                },
+              })
+            : h('span', { class: 'mono', text: hashSummary.configHash }),
         ],
         [
           'paramsHash',
-          h('span', {
-            class: 'mono',
-            text: `${hashSummary.paramsHash.slice(0, 22)}…`,
-            title: hashSummary.paramsHash,
-          }),
+          hashSummary.paramsHash.startsWith('sha256:')
+            ? h('button', {
+                class: 'hash-chip',
+                type: 'button',
+                text: `${hashSummary.paramsHash.slice(0, 18)}…`,
+                title: `点击复制 ${hashSummary.paramsHash}`,
+                onClick: () => {
+                  void navigator.clipboard
+                    ?.writeText(hashSummary.paramsHash)
+                    .catch(() => undefined);
+                  app.toasts.push(
+                    `已复制 paramsHash: ${hashSummary.paramsHash.slice(0, 18)}…`,
+                    'ok',
+                  );
+                },
+              })
+            : h('span', { class: 'mono', text: hashSummary.paramsHash }),
         ],
+        ['相对默认差异', `${diffPaths.length} 项`],
       ],
     ),
     diffPaths.length === 0
       ? null
-      : h('div', { class: 'diff-pills', style: 'margin-top:8px' }, [
-          h('span', { class: 'muted', style: 'font-size:11px', text: '相对默认配置变更：' }),
-          ...diffPaths.slice(0, 8).map((p) => badge(p, 'muted')),
-          diffPaths.length > 8 ? badge(`+${diffPaths.length - 8} 项`, 'muted') : null,
+      : h('details', { style: 'margin-top:8px' }, [
+          h('summary', {
+            class: 'muted',
+            style: 'cursor:pointer;font-size:11.5px',
+            text: `查看 ${diffPaths.length} 项差异路径`,
+          }),
+          h(
+            'ul',
+            { class: 'diff-path-list mono' },
+            diffPaths.map((p) => h('li', { text: p })),
+          ),
         ]),
   ]);
 }
@@ -988,13 +1323,13 @@ function classSharesEditor(
   const updateSumText = (shares: readonly number[]): void => {
     const sum = shares.reduce((acc, item) => acc + item, 0);
     const ok = Math.abs(sum - 1) <= 1e-6;
-    sumLabel.textContent = `Σ=${sum.toFixed(4)} ${ok ? '✓' : '（需等于 1）'}`;
-    sumLabel.style.color = ok ? 'var(--status-ok)' : 'var(--status-warn)';
+    sumLabel.textContent = `Σ=${sum.toFixed(4)} ${ok ? 'OK' : '（需等于 1）'}`;
+    sumLabel.style.color = ok ? 'var(--ok)' : 'var(--warn)';
   };
   updateSumText(config.population.classShares);
 
   const inputs: HTMLInputElement[] = [];
-  const row = h('div', { class: 'vector-row' });
+  const row = h('div', { class: 'vector-grid' });
   config.population.classShares.forEach((share, idx) => {
     const input = numberInput(
       `setup-share-c${idx}`,
@@ -1012,15 +1347,15 @@ function classSharesEditor(
     );
     inputs.push(input);
     row.append(
-      h('label', { class: 'vector-cell' }, [
-        h('span', { class: 'mono muted', text: `C${idx}` }),
+      h('label', { class: 'field vector-cell' }, [
+        h('span', { class: 'mono muted', style: 'font-size:11px', text: `C${idx}` }),
         input,
       ]),
     );
   });
 
-  return h('div', { class: 'vector-editor-block' }, [
-    h('div', { class: 'actions-row', style: 'justify-content:space-between;margin-bottom:4px' }, [
+  return h('div', { class: 'vector-section' }, [
+    h('div', { class: 'vector-header' }, [
       h('span', { class: 'field-label', text: '初始阶级占比向量 classShares[0..4]' }),
       h('div', { class: 'actions-row' }, [
         sumLabel,
@@ -1068,7 +1403,7 @@ function vectorRowEditor(
   readOnlyIndices: ReadonlySet<number> = new Set(),
 ): HTMLElement {
   const currentVec = [...values];
-  const row = h('div', { class: 'vector-row' });
+  const row = h('div', { class: 'vector-grid' });
   values.forEach((val, idx) => {
     const input = numberInput(
       `${idPrefix}-${idx}`,
@@ -1086,14 +1421,18 @@ function vectorRowEditor(
       input.disabled = true;
     }
     row.append(
-      h('label', { class: 'vector-cell' }, [
-        h('span', { class: 'mono muted', text: slotLabels[idx] ?? `[${idx}]` }),
+      h('label', { class: 'field vector-cell' }, [
+        h('span', {
+          class: 'mono muted',
+          style: 'font-size:11px',
+          text: slotLabels[idx] ?? `[${idx}]`,
+        }),
         input,
       ]),
     );
   });
-  return h('div', { class: 'vector-editor-block' }, [
-    h('div', { class: 'field-label', style: 'margin-bottom:4px', text: label }),
+  return h('div', { class: 'vector-section' }, [
+    h('div', { class: 'field-label', style: 'margin-bottom:6px', text: label }),
     row,
   ]);
 }
