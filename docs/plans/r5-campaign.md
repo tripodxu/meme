@@ -1,7 +1,7 @@
 # R5 大规模实验战役计划（2026-11-22）
 
-> 状态：**2026-11-25 Wave A（6 项 `N=200`，2,820/2,820）已全部完成并归档中期分析（见 [Wave A 中期报告](../research/2026-11-25-r5-wave-a-interim-analysis.md) 与 [changes/0110](../changes/0110-deploy-refresh-and-r5-wave-a.md)），Wave B `r5-gen-n1000` 进行中（167/320）**。2026-11-22 启动的旧 VPS 进程经审计受策略回落影响（[changes/0106](../changes/0106-runsingle-policy-fallthrough-audit.md)）已停止并归档至 VPS `~/stratify-r5/archive-random-bug-2026-11-24/`；2026-11-24 以硬化版 `scripts/r5-campaign.mjs`（`r5-prereg-v2`，提交 `8e2d7d7`，[changes/0109](../changes/0109-r5-campaign-hardening-and-restart.md)）全量重启，Wave A 2,820 分片经审计 `0` 策略失配。另：真实 `mock-weighted-v1` 下的 `P6-15` + `P6-15b` 已完成 G6 D1（「2 体制 + 连续统」）收口（[changes/0107–0108](../changes/0108-p6-15b-g6-d1-closure.md)）；本战役全部为 exploratory/characterization（用于检验传统 `k≥3`、代际通道与微扰边界），任何确认轮都必须另立 ADR、全新预注册与全新 seed。
-> 全部实验在上海 VPS（`lhsh`）执行；本地只编译、单测、离线复算。
+> 状态：**2026-11-30 全部 10 项实验（3,680/3,680 任务 / 4,160 次仿真，`0` 策略失配、`10/10` 本地离线 `--analyze` 逐位一致）已全部完成并归档终版研究报告（见 [2026-11-30 R5 终版报告](../research/2026-11-30-r5-campaign-final-report.md) 与 [changes/0112](../changes/0112-r5-campaign-final-closure.md)；中期分析见 [Wave A 中期报告](../research/2026-11-25-r5-wave-a-interim-analysis.md)）**。2026-11-22 启动的旧 VPS 进程经审计受策略回落影响（[changes/0106](../changes/0106-runsingle-policy-fallthrough-audit.md)）已停止归档；2026-11-24 以硬化版 `scripts/r5-campaign.mjs`（`r5-prereg-v2`，提交 `8e2d7d7`，[changes/0109](../changes/0109-r5-campaign-hardening-and-restart.md)）全量重启，任务 1–3,651 在上海 VPS（`lhsh`）完成，末 29 个 `r5-scale-n3000` 分片在 `lhsh` 停服前无缝迁移至 `1xu` 收官；条件实验 E7 正式跳过、E8 不执行。另：真实 `mock-weighted-v1` 下的 `P6-15` + `P6-15b` 已完成 G6 D1（「2 体制 + 连续统」）收口（[changes/0107–0108](../changes/0108-p6-15b-g6-d1-closure.md)）；本战役全部为 exploratory/characterization，不改变 G6 D1 校准口径，任何确认轮都必须另立 ADR、全新预注册与全新 seed。
+> 全部实验在远程 Linux VPS（上海 `lhsh` 及停服前迁移续跑节点 `1xu`）执行；本地只编译、单测、离线复算。
 
 ## 0. 目标
 
