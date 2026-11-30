@@ -1,6 +1,8 @@
 # 12 执行与交接清单
 
-## 1. 当前交接状态（2026-11-30，rev 59）
+## 1. 当前交接状态（2026-11-30，rev 60）
+
+- rev 60（2026-11-30，**双环境部署刷新上线「地层观测台」重构前端**）：PR #2 GitHub Actions CI（Run `46389486366`，提交 `850ad90`）25/25 步骤全绿后，刷新部署 Preview（`https://stratify.logicc.top`，版本 `9e59068a`，启动 1ms）与 Production（`https://stratify-prod.logicc.top`，版本 `86880c02`，启动 1ms）；两端均通过 `smoke:worker` 5/5 公网冒烟（`run_b56636c3869f1c8c61d2dcff` / `run_f49a5d25f0028cfbfb9aa010`），并在线核验已上线新版 `/assets/index-BpU9fH72.js`、`/assets/index-DS3gBms_.css` 与 4 份自托管 Atkinson 字体（含地层观测台重构 UI 与两体制冻结预设，[changes/0113](changes/0113-strata-frontend-deploy-refresh.md)）。P7 仍未收口（Cron 保留、`RUNNER_TOKEN`、R2 孤儿清理、生产 live 冒烟与独立回放验证未执行）。下方 rev 59 及更早条目为历史交接沿革，仅作追溯。
 
 - rev 59（2026-11-30，**R5 全量 10 项终版收口 + 前端「地层观测台」重构分支整合回 `zcodes11.4`**）：R5 探索战役（`r5-prereg-v2`，`rules-v19` 默认配置，真实 `mock-weighted-v1`）全部 10 项实验共 `3,680/3,680` 任务（`4,160` 仿真、`0` 策略失配、仅 `T=21900` 1 例高龄灭绝；任务 1–3,651 跑于上海 `lhsh`，末 29 个 `r5-scale-n3000` 分片在停服前无缝迁移至 `1xu` 收官）完成，本地离线 `--analyze` 复算 **`10/10` 逐位一致**，归档[终版研究报告](research/2026-11-30-r5-campaign-final-report.md)与 [changes/0112](changes/0112-r5-campaign-final-closure.md)：两体制（`A` vs `B–F`）跨 `N=200→3000`/`C=4..8`/`T=21900`/三策略全 `ARI=1.000`；揭示 `N=3000` 稀疏 6 格点 `k=3`（`ARI=1.000, sil=0.6207`）是大样本 $1/\sqrt{N}$ 方差收缩对平滑连续统的离散切片伪影而非第三相态；`r5-gen-n1000`（320/320）无第三簇（`k=3 ARI=0.5099`）记负结果；`r5-pert-n200/n1000` 吸收率 `96.7–100%` 未触发 `<0.95` 临界失稳；正式跳过 E7；全部 exploratory，不改 G6 D1 口径。同步将 `feat/frontend-strata-redesign`（`33b1993`，[changes/0111](changes/0111-frontend-strata-redesign.md) 纯表现层重构，42 文件）无冲突 fast-forward 合入 `zcodes11.4` 并通过全量本地门禁；线上 Preview（`774c12e9`）与 Production（`d7ccfae6`）尚未刷新至 `0111` 新前端，P7 仍未收口。下方 rev 58 及更早条目为历史交接沿革，仅作追溯。
 

@@ -240,4 +240,4 @@ pnpm params:snapshot # 参数注册表契约快照，diff 需人工审查
 
 1. 阅读 [AGENTS.md](AGENTS.md) 与 [docs/README.md](docs/README.md) 的效力规则。
 2. **科研轨道（后续研究）**：探索传统 `k≥3`、代际通道与微扰放大边界的 R5 战役（`r5-prereg-v2`，10 项实验精确共 `3,680` 任务 / `4,160` 仿真、`0` 策略失配、`10/10` 本地离线逐位复算）已全部收官并归档（[2026-11-30 R5 终版报告](docs/research/2026-11-30-r5-campaign-final-report.md)、[changes/0112](docs/changes/0112-r5-campaign-final-closure.md)）：确认两体制跨 `N≤3000`/`C=4..8`/`T=21900` 稳健、证伪 `N=3000` 稀疏格点连续统切片、`r5-gen-n1000` 代际通道记负结果、正式跳过 E7；后续若探索 `(share<1, w=0)` 边界或新机制，须另立 ADR、全新预注册与全新 seed。
-3. **运维轨道（前端刷新与 P7 生产收口）**：前端「地层观测台」重构（[changes/0111](docs/changes/0111-frontend-strata-redesign.md)）已整合回 `zcodes11.4`，按需刷新 Preview/Production 线上前端；并在生产环境配置 `RUNNER_TOKEN`、执行正式上传与独立回放验证（`verified`）、补做生产小额 live 冒烟，以及在释放 Cron 槽位或升级计划后启用保留策略与 R2 孤儿清理。
+3. **运维轨道（P7 生产收口）**：前端「地层观测台」重构（[changes/0111](docs/changes/0111-frontend-strata-redesign.md)）已整合回 `zcodes11.4` 并于 2026-11-30 刷新上线 Preview 与 Production（[changes/0113](docs/changes/0113-strata-frontend-deploy-refresh.md)）；后续在生产环境配置 `RUNNER_TOKEN`、执行正式上传与独立回放验证（`verified`）、补做生产小额 live 冒烟，以及在释放 Cron 槽位或升级计划后启用保留策略与 R2 孤儿清理。
