@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Stratify · 地层观测台</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Crect x='1' y='1' width='20' height='4' fill='%23b5892a'/%3E%3Crect x='1' y='5' width='20' height='4' fill='%23784c82'/%3E%3Crect x='1' y='9' width='20' height='4' fill='%23437a9c'/%3E%3Crect x='1' y='13' width='20' height='4' fill='%234b8a6b'/%3E%3Crect x='1' y='17' width='20' height='4' fill='%23636a78'/%3E%3Cpath d='M7 1V21' stroke='%23e86f1c' stroke-width='2.4'/%3E%3C/svg%3E"
+    />
+    <meta
+      name="description"
+      content="Stratify 计算社会学地层观测台：本地确定性运行、逐 tick 审查、回放与双宇宙对比。G6 D1 两体制已校准，传统 k≥3 未通过。"
+    />
+    <link rel="stylesheet" href="/src/ui/styles/tokens.css" />
+    <link rel="stylesheet" href="/src/ui/styles/layout.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-viewport">跳到主工作区</a>
+    <div id="app" class="app-shell" aria-busy="false">
+      <div class="boot-placeholder" role="status">正在装载确定性核心…</div>
+    </div>
+    <noscript>
+      <p class="noscript">Stratify 需要 JavaScript 才能在浏览器内运行确定性仿真。</p>
+    </noscript>
+    <script type="module" src="/src/ui/main.ts"></script>
+  </body>
+</html>
